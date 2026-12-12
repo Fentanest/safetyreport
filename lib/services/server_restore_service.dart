@@ -28,7 +28,7 @@ import 'server_restore_client.dart';
 import 'sqlite_connection.dart' show openAppDatabase;
 import 'standalone_parser.dart';
 
-/// 복원 방식(D547).
+/// 복원 방식.
 enum ServerRestoreMode {
   /// 첫 실행 빈 DB. `community.db` 를 만들지 않는 개인 DB 전용 교환.
   fresh,
@@ -46,7 +46,7 @@ typedef RestoreReauth = Future<String?> Function();
 
 typedef RestoreProgress = void Function(int received, int? total);
 
-/// 「통째로 덮어쓰기」 전에 서버에서 복원할 신고 건수와 사라질 항목·건수 5종(D547·이슈 182).
+/// 「통째로 덮어쓰기」 전에 서버에서 복원할 신고 건수와 사라질 항목·건수 5종.
 class ServerRestorePreview {
   const ServerRestorePreview({
     required this.watchlistCount,
@@ -263,7 +263,7 @@ class ServerRestoreService {
     }
   }
 
-  /// 「통째로 덮어쓰기」 미리보기. 스테이징을 먼저 완성한다(D547: 건수는 서버
+  /// 「통째로 덮어쓰기」 미리보기. 스테이징을 먼저 완성한다(건수는 서버
   /// 자료를 모두 받은 뒤 정확히 센다). 확인 뒤 [commitOverwrite] 를 부른다.
   Future<ServerRestorePreview> prepareOverwrite({
     required String datasetKey,
@@ -348,7 +348,7 @@ class ServerRestoreService {
     // 파일이 있는지만 보면 로그인 전 `main()` 이 만든 중립 파일도 공유로 오인해
     // 회전 기록을 남긴다. fresh·publishPersonalOnly 와 같은 판정기를 쓴다.
     final personalOnly = !await _hasSharedStoreHistory(await _communityDbPath());
-    // D547: 「통째로 덮어쓰기」는 공유 연동 여부와 관계없이 직전 개인 DB 사본을 남긴다.
+    // 「통째로 덮어쓰기」는 공유 연동 여부와 관계없이 직전 개인 DB 사본을 남긴다.
     // F4: 사본은 교환이 성공한 뒤에만 정식 되돌리기 칸에 들어간다(LocalDbService).
     return LocalDbService.commitServerRestoreOverwrite(
       prepared: await stagingPath(),
@@ -438,9 +438,9 @@ class ServerRestoreService {
       final local = localRows.isEmpty ? null : localRows.single['value'];
       final namespace = _sharingNamespace();
       final owner = await _sharingOwnerId();
-      // R2-2: 활성 공유 범위인데 주인·데이터셋·이름공간을 읽지 못하면 셀 수
+      // 활성 공유 범위인데 주인·데이터셋·이름공간을 읽지 못하면 셀 수
       // 없다. 0건이라고 보이면 실제로 사라질 미전송 신고를 「0건」으로 안내하게
-      // 되므로(D547), 덮어쓰기를 멈추도록 실패로 닫는다.
+      // 되므로, 덮어쓰기를 멈추도록 실패로 닫는다.
       if (local is! String ||
           local.isEmpty ||
           owner == null ||
@@ -497,7 +497,7 @@ class ServerRestoreService {
       return _firstInt(rows);
     } catch (error) {
       // 공유 DB 를 읽지 못하면 0 이라고 주장하지 않고 복원을 멈춘다(건수 안내가 틀리면 안 된다).
-      // R2-2: 셀 수 없다고 판정한 실패는 serviceUnavailable 로 뭉개지 않는다.
+      // 셀 수 없다고 판정한 실패는 serviceUnavailable 로 뭉개지 않는다.
       if (error is ServerRestoreFailure) rethrow;
       throw const ServerRestoreFailure(ServerRestoreErrorKind.serviceUnavailable);
     } finally {

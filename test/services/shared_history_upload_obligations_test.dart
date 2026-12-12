@@ -140,7 +140,7 @@ void main() {
     });
   }
 
-  // D528·D542(이슈 156): 완료(eligible=1)만 미정산 의무로 보면 비완료 백업 행이
+  // 완료(eligible=1)만 미정산 의무로 보면 비완료 백업 행이
   // 조용히 빠진다. 정산 증거가 없으면 eligible=0 도 outstanding 이다.
   test('an ineligible saved row without settlement is an obligation', () async {
     await store.raiseRevisionFloor(1);
@@ -285,10 +285,10 @@ void main() {
     expect(await read(), SharedUploadObligations.outstanding);
   });
 
-  // Issue #56 (Neon review dual-path contract):
+  // Issue #56
   // - Path 1: share_full_sync job present with collection_complete=true and a
   //   permanent cannotSend row -> readShareJobProgress returns ShareUploadPhase.blocked
-  //   -> shared_history_upload_obligations marks outstanding (conservative D507 hide).
+  // -> shared_history_upload_obligations marks outstanding.
   // - Phase whitelist: persisting phase='blocked' on disk is rejected as unknown.
   test(
     'cannotSend under a completed full-sync job is outstanding, and persisted phase=blocked is unknown',
@@ -558,7 +558,7 @@ void main() {
       );
       expect(await read(), SharedUploadObligations.outstanding);
 
-      // descriptor mismatch
+      // Descriptor mismatch
       await seedSettled(
         prepOverride: {'descriptor': AuthTransitionTarget.logout().descriptor},
       );

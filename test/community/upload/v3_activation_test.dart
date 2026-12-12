@@ -86,7 +86,7 @@ void main() {
     final result = await uploader.requestCommunityUpload('manual');
     // v3 분기가 attestation 설정 부족으로 실패하면 cooldown으로 끝난다.
     expect(result.result, 'cooldown');
-    // legacy outbox에 손대지 않았고 legacy HTTP도 나가지 않았다.
+    // Legacy outbox에 손대지 않았고 legacy HTTP도 나가지 않았다.
     final outbox = await store.db.query('outbox');
     expect(outbox, isEmpty);
     expect(legacyCalls, 0);

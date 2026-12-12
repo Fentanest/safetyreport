@@ -1,6 +1,6 @@
 // First bind for tests whose subject is the native control protocol (bootstrap, ownership, mailbox, recovery
 // races), not creation provenance. It runs the REAL CONTROL path — ActivationFirstBind (native status first:
-// same bound D = ExistingVerified, other D refused, never-bound = activation) and activateThenFirstBind ordering
+// Same bound D = ExistingVerified, other D refused, never-bound = activation) and activateThenFirstBind ordering
 // (ACTIVATING → SQL activated → external ACTIVATED → verify) — over an in-memory OWNER record that is PUBLISHED
 // for the D this bootstrap binds. It does NOT test the on-disk OWNER record, the D/record agreement or the file
 // guard: those are covered by test/community/auth/bootstrap_first_bind_test.dart (another D refused) and

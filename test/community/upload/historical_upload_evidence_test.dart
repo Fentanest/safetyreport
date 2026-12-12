@@ -275,7 +275,7 @@ void main() {
       grant: f.scope.consentGrantId,
     );
     included.addAll(['acc-current-only-batch', 'acc-current-only-tracking']);
-    // campaign 단독은 밖, campaign + upload는 안.
+    // Campaign 단독은 밖, campaign + upload는 안.
     await queue('acc-campaign-only');
     await batch(
       'co-campaign',

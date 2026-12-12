@@ -1,4 +1,3 @@
-// Reviewer(sol) b23-0dcb5821 Android-branch tests, brought in as regression tests.
 // Adaptation: the reviewer forced DatabaseStorage's platform condition in a /tmp copy; here the product's
 // test switch DatabaseStorage.debugNativeBridge selects the same native-bridge branch.
 // The method channel models native calls; the product PlateGroupSql and its FFI helper/worker are real.

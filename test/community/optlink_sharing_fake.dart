@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-// OPTLINK-BACKFILL-SCOPE 새 시험용 가짜 공유 판정. 제품 코드가 아니다.
+// 새 시험용 가짜 공유 판정. 제품 코드가 아니다.
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:sqflite/sqflite.dart';
 

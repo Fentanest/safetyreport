@@ -48,7 +48,7 @@ int? legacyOfficialHttpStatus(Object error) {
 
 /// 앱이 공식 상세 응답을 해석하지 못했다(응답 해석 단계의 형식·형 변환 오류). 같은 응답이면
 /// 다시 받아도 같다. 신고 ID·응답 본문을 담지 않고 원인 형식 이름만 담는다.
-/// 사용자용 오류가 아니다 — 화면 글은 호출자가 정한다(동기화 로그는 D316 문구).
+/// 사용자용 오류가 아니다 — 화면 글은 호출자가 정한다.
 class OfficialResponseUnreadable implements Exception {
   const OfficialResponseUnreadable(this.causeType);
   final String causeType;

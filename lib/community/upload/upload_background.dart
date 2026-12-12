@@ -576,7 +576,7 @@ Future<HeadlessGate> refreshGateHeadless(
   });
   await guard();
   await ClientNotice.save(store, status.raw['client_notice']);
-  // 정상 status: 업로드 일시 중지(5절)와 필수 버전 판정(6절)을 반영한다(키가 없으면 저장값 유지).
+  // 정상 status: 업로드 일시 중지와 필수 버전 판정을 반영한다(키가 없으면 저장값 유지).
   try {
     await ownership?.acceptStatus(
       status.raw,
@@ -777,7 +777,7 @@ Future<HeadlessGate> refreshGateHeadless(
     await ConsentHistory(store).clearCapture(admission: admission);
   }
   // Sharing validation does not create another collection job. Consent and
-  // update entry points use the one D206 service; the existing pump resumes
+  // update entry points use the one service; the existing pump resumes
   // its durable jobs. Re-entering that service here would also recurse through
   // its isSharingActive/serverCheck while this very check is still running.
   await guard();

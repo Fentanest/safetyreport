@@ -16,7 +16,7 @@ import 'package:safetyreport/services/sqlite_connection.dart';
 import '../community/fake_account.dart';
 
 /// B단계 (c'): a destroyed engine's SQLite helper outlives it with the handle and an uncommitted
-/// transaction (Reviewer(sol) gatedb-3995fa40 P2). The next engine asks THAT helper to close its handles
+/// transaction. The next engine asks THAT helper to close its handles
 /// and only then releases that engine's leases; the blocked write is retried and succeeds in the same
 /// process. Native lease bookkeeping is replaced by [_FakeLeases] here (Kotlin tests cover it).
 class _FakeLeases implements OrphanLeaseSource {

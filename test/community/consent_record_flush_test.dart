@@ -1,4 +1,4 @@
-// FIX-CONSENT-CONFIRM P2-1: 서버가 동의 저장을 받아들인 뒤 이 휴대폰의 동의 기록이 실패해도, 기록은 사라지지 않고 게이트가 다시 남긴다.
+// 서버가 동의 저장을 받아들인 뒤 이 휴대폰의 동의 기록이 실패해도, 기록은 사라지지 않고 게이트가 다시 남긴다.
 // 기록이 남기 전에는 게이트가 열리지 않는다(기록이 없으면 로컬 철회 표시가 남거나 소급 공유가 빠진다).
 import 'dart:io';
 
@@ -111,7 +111,7 @@ void main() {
   });
 
   test('a null account id throws instead of silently succeeding, and the next check records it', () async {
-    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
     // 보호 쪽(대기)으로 실패한다.
     auth.setPhase(CommunityAccountPhase.disconnected);
     final gate = makeGate(FakeAccountServer());

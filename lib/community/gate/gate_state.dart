@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 /// 서버(206)를 물어도 되는지의 판정. `no`(연동 안 함)와 `unknown`(확인 못 함,
-/// 다음 확인에 맡김)을 구별한다(P2-5). unknown을 no로 합치지 않는다.
+/// 다음 확인에 맡김)을 구별한다. unknown을 no로 합치지 않는다.
 enum MayQueryResult { yes, no, unknown }
 
 /// 필수 진입 게이트 판정 순수 함수 (`contracts/community-ingest/gate.md`).
@@ -56,7 +56,7 @@ final _accountFingerprint = RegExp(r'^[0-9a-f]{32}$');
 bool isAccountFingerprint(Object? value) =>
     value is String && _accountFingerprint.hasMatch(value);
 
-/// Client 모드: 폰 계정 fingerprint 와 서버 연결 계정 fingerprint 가 **다르다고 확인되는가**(CLIENT-RULES 7절).
+/// Client 모드: 폰 계정 fingerprint 와 서버 연결 계정 fingerprint 가 **다르다고 확인되는가**.
 /// 둘 다 32자리 16진이고 다를 때만 true — 빈 값·형식 틀림·모름은 false(새로 잠그지 않는다, 먹통 방지).
 bool serverAccountMismatch(
   String? phoneFingerprint,
@@ -69,7 +69,7 @@ bool serverAccountMismatch(
   return phoneFingerprint != serverFingerprint;
 }
 
-/// Client 계정 일치 판정(7절 표). [serverGate] 는 PC `GET /api/v1/community/gate` 의 `data`(정상 응답일 때만,
+/// Client 계정 일치 판정(표). [serverGate] 는 PC `GET /api/v1/community/gate` 의 `data`(정상 응답일 때만,
 /// 닿지 못함·시간 초과·5xx·형식 이상·온보딩 거절·503 미설정이면 null).
 /// 반환: 'lock'(다른 계정 확인) | 'unlock'(같은 계정 확인 또는 서버 계정 정보가 사라짐) | 'keep'(판단 근거 없음 — 지금 상태 유지).
 String clientAccountVerdict(

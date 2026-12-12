@@ -79,7 +79,7 @@ void main() {
     expect(result['VHRNO'], '12가3456');
     expect(answers['C_MANAGE_CONTENTS'], contains('과태료 40,000원'));
 
-    // envelope 바깥·result 중첩 안의 같은 이름은 건드리지 않는다.
+    // Envelope 바깥·result 중첩 안의 같은 이름은 건드리지 않는다.
     final nested = _deepMap(
       Map<String, dynamic>.from(
         (cases.firstWhere(
@@ -96,7 +96,7 @@ void main() {
       'nested kept',
     );
 
-    // result 가 객체가 아니면 아무 것도 지우지 않는다.
+    // Result 가 객체가 아니면 아무 것도 지우지 않는다.
     final notObject = _deepMap(
       Map<String, dynamic>.from(
         (cases.firstWhere((c) => c['name'] == 'result_not_object')['input']

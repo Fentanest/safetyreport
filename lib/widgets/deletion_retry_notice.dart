@@ -1,7 +1,7 @@
-// D309: 삭제 대기(공유한 자료 삭제 요청의 결과를 모름) 폰의 안내와 "삭제 요청 다시 보내기".
+// 삭제 대기(공유한 자료 삭제 요청의 결과를 모름) 폰의 안내와 "삭제 요청 다시 보내기".
 // - [DeletionRetryNotice]: 화면 조각만(문구·버튼·결과). 동작은 받지 않고 콜백으로 받는다.
 // - [DeletionRetryNoticeHost]: 표시가 있을 때만 조각을 보이고, 누르면 [DeletionRetry.resend].
-// "공유 새로 시작"(D274)은 삭제 대기 상태에서 이 둘을 그대로 쓸 수 있다.
+// "공유 새로 시작"은 삭제 대기 상태에서 이 둘을 그대로 쓸 수 있다.
 import 'dart:async';
 
 import 'package:flutter/material.dart';

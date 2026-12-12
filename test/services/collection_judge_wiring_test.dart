@@ -1,9 +1,9 @@
-// 검수 1회차 P2(F16): 앱 화면 쪽 수집 시작점이 이 isolate의 공유 판정을 수집에
-// 넘기는가를 값으로 본다(D235). 판정을 넘기지 않으면(null) 수집은 공유 쪽을
+// 앱 화면 쪽 수집 시작점이 이 isolate의 공유 판정을 수집에
+// 넘기는가를 값으로 본다. 판정을 넘기지 않으면(null) 수집은 공유 쪽을
 // '정해지지 않음'으로 두어 재시도 의도를 남기고, 판정 원천을 한 번도 읽지 않는다.
 //
 // - 앱 새로 고침 drain: `ReportProvider.onGatePassed()`의 실제 drain(훅 없음).
-// - DB 최적화 보류 시작점: 같은 진입이 등록한 `DbOptimize.drainStarter`·
+// - DB 최적화 보류 시작점: 같은 진입이 등록한 `DbOptimize.drainStarter`
 //   `manualStarter`(보류 실행).
 // (선택 막대의 drain은 `test/widgets/selection_action_bar_judge_test.dart`.)
 //
@@ -319,7 +319,7 @@ void main() {
       expect(DbOptimize.manualStarter, isNotNull, reason: '게이트 통과가 시작점을 등록한다');
       judge.originReads = 0;
       await seedPending('M1');
-      // 보류된 수동 동기화: 공식 목록 1건(M1).
+      // 보류된 수동 동기화: 공식 목록 1건.
       StandaloneApiService.listForTest = (_, _) async => {
         'totalCnt': 1,
         'result': [

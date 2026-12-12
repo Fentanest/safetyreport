@@ -1,4 +1,4 @@
-// Sol 재검수 R2 5건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
+// DB 최적화 결함 5건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
 //
 // 각 시험은 수정 전 코드에서 실패한다(확인 순서: lib/ 만 stash → 이 파일 실행 → 실패 → 복원).
 // 1·2a·2b·2c·3e·4b·5c·5d는 수정 전 해당 API·위젯이 없어 컴파일 실패한다.
@@ -236,7 +236,7 @@ void main() {
       throwsA(anything),
     );
     expect(calls, 1);
-    // D178: 은퇴한 서버 DB 입력은 늘 거절하지만 같은 종료(finally)에서 훅을 부른다.
+    // 은퇴한 서버 DB 입력은 늘 거절하지만 같은 종료(finally)에서 훅을 부른다.
     await expectLater(
       LocalDbService.importFromServerDb('/nonexistent/sol_r2_server.db'),
       throwsA(isA<BackupInputException>()),
@@ -413,7 +413,7 @@ void main() {
     expect(await DbOptimize.peekManualSync(), isNotNull);
   });
 
-  // 4번(Opus 변경 규칙, 서버와 동일): started 표시를 쓰지 않는다. 실제로 시작이
+  // 4번: started 표시를 쓰지 않는다. 실제로 시작이
   // 성공한 뒤에 보류 기록을 지우고, 지우기 실패는 진단 기록만 남긴다(드물게 다음에 한 번
   // 더 시작될 수 있음 — 요청 유실보다 낫다). 시작 실패·busy·거절·취소·앱 종료면 보류는
   // 남아 다음 훅·실행에서 시작한다(3a·3b·3c에서 실패 유지 확인).
@@ -485,7 +485,7 @@ void main() {
     expect(await DbOptimize.isDrainDeferred(), isTrue);
   });
 
-  // 검수 2회차 P3: 보류 시작점의 실패를 삼키지 않는다. 두 시작점을 모두 시도하고, 실패마다
+  // 보류 시작점의 실패를 삼키지 않는다. 두 시작점을 모두 시도하고, 실패마다
   // 원래 오류 종류를 진단에, 쉬운 말 한 줄을 작업 기록에 남긴 뒤 호출자에게 typed 예외로 알린다.
   // 보류 요청은 지우지 않는다(다음 기회에 다시 시작).
   test('4d. 시작점 실패는 기록하고 호출자에게 알리며 다른 시작점과 보류는 그대로', () async {

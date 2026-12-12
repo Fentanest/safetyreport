@@ -58,8 +58,7 @@ class SafepeopleApiService {
   static String? _loginScope;
 
   /// 네트워크 오류(연결 끊김·시간 초과) 때 같은 요청을 다시 보내기 전 기다리는 시간. 다 쓰면 호출자가 동기화를 멈춘다.
-  /// 앱용 호출 실패는 포털로 돌리지 않는다(2026-10-25 사용자 결정). 예전의 '실패하면 1분 동안 포털' 차단은 없앴다
-  /// — 실기기에서 117건 중 68건이 그 때문에 포털로 몰렸다.
+  /// 앱용 호출 실패는 포털로 돌리지 않는다(2026-10-25 사용자 결정) — 실기기에서 117건 중 68건이 그 때문에 포털로 몰렸다.
   static const _networkRetryWaits = [
     Duration(seconds: 1),
     Duration(seconds: 3),
@@ -355,7 +354,7 @@ class SafepeopleApiService {
         }
         throw NativeUnavailable('native_unauthorized', '', response.statusCode);
       }
-      // 공식 3.2.9 `common_api.js`(D37/D38): 서버는 토큰이 없거나 만료된 요청을 200 + `errorCode`
+      // 공식 3.2.9 `common_api.js`: 서버는 토큰이 없거나 만료된 요청을 200 + `errorCode`
       // IDOR_APP_UPDATE_REQUIRED/IDOR_LOGIN_REQUIRED 로 거절하고, 공식 앱은 토큰을 지우고 다시 로그인한다.
       // 업무 오류로 보면 그 신고를 포털로 우회하므로 401 과 같이 다시 로그인한 뒤 한 번 재시도한다.
       // 회원 토큰을 싣는 경로(모두 `_read` 의 재로그인·재시도를 탄다)에만 적용한다 — 기관 검색은 토큰이 없고

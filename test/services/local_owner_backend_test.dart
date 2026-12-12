@@ -18,14 +18,14 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 
 /// 존·전역 mock 밖의 직접 HTTP를 막는다(flutter_test 전역 mock 대신).
-/// kakao 목적지는 [withKakao] 존의 [_RewriteClient]로만 나간다.
+/// Kakao 목적지는 [withKakao] 존의 [_RewriteClient]로만 나간다.
 class _DenyHttp extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
       throw const SocketException('blocked: no direct network in owner tests');
 }
 
-/// pigeon type-129(PlatformData) 인코딩 재현. 실제 SDK의 codec이 읽는다.
+/// Pigeon type-129(PlatformData) 인코딩 재현. 실제 SDK의 codec이 읽는다.
 class _PlatformDataFields {
   _PlatformDataFields(this.fields);
   final List<Object?> fields;

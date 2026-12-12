@@ -1,6 +1,6 @@
 // 상세 원본 저장 경로(2026-10-17 명세 1-2·1-3): upsertReport 와 같은 트랜잭션에서
 // report_detail_raw upsert, 원본 파일 생성(신고자 키 제거), 삭제 경로 동반 삭제.
-// capture 전체 경로는 실제 개인 DB(sqflite ffi)와 실제 community.db 로 실행한다.
+// Capture 전체 경로는 실제 개인 DB(sqflite ffi)와 실제 community.db 로 실행한다.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';

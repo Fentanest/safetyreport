@@ -1,4 +1,4 @@
-// D309: 삭제 대기 폰의 "삭제 요청 다시 보내기" 동작. 실제 community.db 표시와 실제
+// 삭제 대기 폰의 "삭제 요청 다시 보내기" 동작. 실제 community.db 표시와 실제
 // CommunityUploadHooks.requestDeletion 순서(로컬 표시 → 중앙 삭제 → 성공이면 확정·적용)를 쓴다.
 // 중앙은 가짜 HTTP(community-account/contributions-delete)다. 값은 모두 합성 값이다.
 import 'dart:async';

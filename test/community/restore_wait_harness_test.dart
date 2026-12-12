@@ -19,7 +19,7 @@ void main() {
     var completed = 0;
     var done = false;
 
-    // sqflite FFI 응답과 같은 모양의 홉: 완료자는 FakeAsync zone 에서 만들고
+    // Sqflite FFI 응답과 같은 모양의 홉: 완료자는 FakeAsync zone 에서 만들고
     // (그래서 연속이 fake microtask 로 예약된다), 완료는 root event loop 의
     // 실시간 타이머가 한다. runAsync + idle 없이는 한 홉도 진행되지 않는다.
     Future<void> ioHop() {

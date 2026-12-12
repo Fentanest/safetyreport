@@ -100,7 +100,7 @@ void _before(String body, String registration, String entrance) {
 
 void _productionOrder(String source) {
   final main = _body(source, 'main');
-  // 새 구조: 앱 진입은 공통 원 delegate(registerM1fAuthProduct) 하나만 등록한다. 소비자
+  // 새 구조: 앱 진입은 공통 원 delegate 하나만 등록한다. 소비자
   // (businessUnits·sessionTransitions)는 그 bootstrap 결과로 설치된다(auth_product_lifecycle).
   _before(main, 'registerM1fAuthProduct(', 'await_mainWithoutWorkLog()');
   _before(main, 'await_mainWithoutWorkLog()', 'unawaited(startSharing())');
@@ -111,7 +111,7 @@ void _productionOrder(String source) {
 
 void _stagingOrder(String source) {
   final installer = _body(source, 'registerStagingAuthProduct');
-  // 제품 진입(main.dart)과 같은 등록 하나. 캠페인 소비자 등록은 폐지됐다(aec58c30).
+  // 제품 진입(main.dart)과 같은 등록 하나. 캠페인 소비자 등록은 폐지됐다.
   expect(installer, contains('registerM1fAuthProduct('));
   final main = _body(source, 'main');
   for (final entrance in [

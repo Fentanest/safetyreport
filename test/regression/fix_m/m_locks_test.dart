@@ -1,6 +1,6 @@
 import 'dart:async';
-// FIX-M 회귀 시험: 필수 버전 잠금은 읽을 때마다 지금 버전과 다시 비교하고, 잠금 화면에서 카카오 로그인이 된다(R1-2, D3).
-// Client 계정 불일치 잠금은 모드·서버 주소가 바뀌면 남지 않는다(R1-5).
+// 회귀 시험: 필수 버전 잠금은 읽을 때마다 지금 버전과 다시 비교하고, 잠금 화면에서 카카오 로그인이 된다.
+// Client 계정 불일치 잠금은 모드·서버 주소가 바뀌면 남지 않는다.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';

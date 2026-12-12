@@ -18,7 +18,7 @@ import '../services/standalone_parser.dart';
 
 const stagingFixtureMarker = 'STAGING_SYNTHETIC_REPORTS_ONLY_V1';
 
-/// D104 B9 / F05: a synthetic 2.6.4-style rejected row (`SPP-9999-99A9999` parking report, outbox
+/// A synthetic 2.6.4-style rejected row (`SPP-9999-99A9999` parking report, outbox
 /// `dead_letter` / `schema_invalid`) with its original raw, plus controls that the first v3 transfer must
 /// keep as they are. Staging flavor only (seedStagingFixture refuses otherwise). Local DB lineage only:
 /// nothing here is ever sent, and no production or S20 data is touched.
@@ -85,7 +85,7 @@ Future<void> seedStagingFixture({
   final store = await openStore();
   final dataset = await store.localDatasetId();
   final namespace = datasetKeyForOfficialId('staging-fixture');
-  // 다시 불러오기 상태는 개인 DB 에 있다(이슈 152). 개인 세대 안의 이 범위만 본다.
+  // 다시 불러오기 상태는 개인 DB 에 있다. 개인 세대 안의 이 범위만 본다.
   final generation = await db.transaction(PersonalRebuildState.ensureGeneration);
   final scopeKey = PersonalRebuildState.scopeKey(
     communityRebuildRequiredVersion,
@@ -209,7 +209,7 @@ String _projectNs() {
   }
 }
 
-/// Seeds the B9 rows once (own marker). The original raw of the rejected report goes into the same
+/// Seeds the rejected-row fixture once (own marker). The original raw of the rejected report goes into the same
 /// personal DB lineage as the other fixture reports; the journal/outbox rows are what 2.6.4 left behind:
 /// the full raw event (with client_observation) in `dead_letter` + `schema_invalid`. Controls: another
 /// `dead_letter` code on a fixture report and a normal `pending` row. They get the account binding of the

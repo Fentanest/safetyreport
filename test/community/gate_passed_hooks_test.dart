@@ -1,4 +1,4 @@
-// F18: 게이트 전 BackgroundLoginCheck.schedule·drain 미호출, 통과 뒤 1회 호출.
+// 게이트 전 BackgroundLoginCheck.schedule·drain 미호출, 통과 뒤 1회 호출.
 //
 // 위젯 테스트와 같은 프로세스에서 돌리면 LocalDbService 정적 캐시(_initFuture)가
 // FakeAsync zone 에서 만들어져 영원히 대기하므로 별도 파일로 분리한다.

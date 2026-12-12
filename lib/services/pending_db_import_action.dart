@@ -11,7 +11,7 @@ import 'prepared_db_imports.dart';
 /// 이전에는 `'convert:<path>'` / `'copy:<path>'` 같은
 /// 문자열 포맷을 두 화면이 각자 파싱했다. 이 클래스가 단일 source of truth.
 ///
-/// D178: only a single app-format backup can be applied. Legacy convert:
+/// Only a single app-format backup can be applied. Legacy convert:
 /// stays decodable so users can see the refusal and explicitly discard it.
 sealed class PendingDbImportAction {
   const PendingDbImportAction();
@@ -67,7 +67,7 @@ sealed class PendingDbImportAction {
     return null;
   }
 
-  /// 저장된 대기 작업을 읽는다. 지우지 않는다 — 적용에 성공하거나 사용자가 버릴 때만 지운다(SQ-B03).
+  /// 저장된 대기 작업을 읽는다. 지우지 않는다 — 적용에 성공하거나 사용자가 버릴 때만 지운다.
   static Future<PendingDbImportAction?> read() async {
     final prefs = await SharedPreferences.getInstance();
     final action = decode(prefs.getString(AppPrefsKeys.pendingDbImport));
@@ -96,7 +96,7 @@ sealed class PendingDbImportAction {
   ///
   /// 호출부는 결과가 [PendingDbImportStatus.kept] 이면 새 모드를 켜지 않는다(다음 로그인에서 다시 시도).
   ///
-  /// 과거 convert 저장(D178)은 입력 검사·[beforeApply](계정 준비)·티켓 확인보다
+  /// 과거 convert 저장은 입력 검사·[beforeApply](계정 준비)·티켓 확인보다
   /// 먼저 거절한다. 그 밖에는 입력 검사 → 계정 준비(한 번) → [ticketFor](직접 확인의
   /// 일회용 티켓) → 적용 순서다. 쓸 수 없는 입력은 카카오 확인을 묻기 전에 거절된다.
   /// [ticketFor]는 적용을 시도할 때마다(다시 시도 포함) 한 번 불린다 — 티켓은 일회용이라

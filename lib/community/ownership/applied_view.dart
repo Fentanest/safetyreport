@@ -1,4 +1,4 @@
-/// D95 §2: what "ownership is ready" means for a NEW mutation.
+/// What "ownership is ready" means for a NEW mutation.
 ///
 /// [Ready] carries an immutable [AppliedView] issued only by the gate after a
 /// COMPLETE own snapshot (control + both lists + meta) committed in one guarded
@@ -25,7 +25,7 @@ class OwnershipOwedReupload {
 
 /// The value a preparer gets for ONE issued [AppliedView]: the revision to sign
 /// and the pin (`publicationStamp`) that must travel with the very packet that
-/// is built from it (EM-P2-F). It is not a server value.
+/// is built from it. It is not a server value.
 class AppliedPin {
   const AppliedPin(this.acr, this.stamp);
   final String acr, stamp;

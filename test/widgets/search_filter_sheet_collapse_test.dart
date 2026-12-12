@@ -1,6 +1,6 @@
-// SQ-U27: 상세 검색 시트가 입력칸 14개 이상을 한 번에 나열하고, "신고번호"와 "ID"가 같은 # 아이콘이었다.
+// 상세 검색 시트가 입력칸 14개 이상을 한 번에 나열하고, "신고번호"와 "ID"가 같은 # 아이콘이었다.
 // 주요 4칸(차량번호·신고번호·처리상태·처리기관)만 펼치고 나머지는 "조건 더 보기"에 접는다.
-// 접힌 칸에 값이 있으면 처음부터 펼친다. 모든 조건과 지역 조건 API(initialFilter/onApply, SQ-U02)는 그대로다.
+// 접힌 칸에 값이 있으면 처음부터 펼친다. 모든 조건과 지역 조건 API는 그대로다.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/providers/report_provider.dart';

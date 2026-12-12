@@ -40,7 +40,7 @@ abstract interface class NativeNavTarget {
   Future<void> handleNativeNavigation(NativeNavRequest request);
 }
 
-/// `com.fentanest.mysafetyreport/permissions` 채널의 Kotlin → Dart 호출 처리기(SQ-B05).
+/// `com.fentanest.mysafetyreport/permissions` 채널의 Kotlin → Dart 호출 처리기.
 ///
 /// - 앱 루트에서 한 번 건다([start]). 화면 수명과 무관해서 사라진 화면의 context 를 쓰지 않는다.
 /// - `navigateToTab` 은 메인 화면이 붙을 때([attach])까지 마지막 요청 하나를 보관했다가 전달한다

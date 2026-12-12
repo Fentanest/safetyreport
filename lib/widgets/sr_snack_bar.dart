@@ -17,7 +17,7 @@ import '../theme/sr_colors.dart';
 // belong to the notice being acknowledged, not the next SDK current item.
 enum SrSnackKind { info, success, warning, error }
 
-/// 앱 공통 SnackBar(SQ-U23). 오류 SnackBar 가 `srSnackError` 와 `colorScheme.error` 로 갈리고,
+/// 앱 공통 SnackBar. 오류 SnackBar 가 `srSnackError` 와 `colorScheme.error` 로 갈리고,
 /// 다크에서 채움 배경 위에 어두운 기본 글자(onInverseSurface)가 올라가던 문제를 한 곳에서 맞춘다.
 /// 채움 배경(성공 5.0:1 · 경고 5.0:1 · 오류 6.5:1)은 두 테마 같은 값이고 글자는 늘 흰색이다.
 SnackBar srSnackBar(

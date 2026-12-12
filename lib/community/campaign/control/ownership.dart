@@ -1,4 +1,4 @@
-// M1f 소유·관찰 판정 (Astra reports/m1f-ownership-rule-astra.md 구현).
+// M1f 소유·관찰 판정 (reports/m1f-ownership-rule-astra.md 구현).
 //
 // 핵심: "응답을 받은 호출 ≠ resource의 실행 소유자 ≠ Worker engine의 최종 완료 담당자".
 // code×grant×replayed만으로 소유자를 정하지 않는다. 그 응답이 어느 로컬 논리 연산의 어느 요청에 대한
@@ -28,7 +28,7 @@ enum OpKind { unit, driver, write, protected, bootstrap, barrier }
 
 enum OpOrigin { createdHere, importedClaim, childOf }
 
-/// 규칙 §2.2의 실제 수명 상태.
+/// 규칙 의 실제 수명 상태.
 enum OpPhase {
   awaitAllocation,
   reservedOwned,
@@ -48,7 +48,7 @@ enum OpPhase {
 /// 시작 래치: 한 resource에는 한 startLatch만 있고 start/suppress는 상호 배타적 CAS다.
 enum StartLatch { neverStarted, started, suppressed }
 
-/// 규칙 §3.2/§8.1 분류 결과.
+/// 규칙 / 분류 결과.
 enum EnterKind {
   /// N2: 자기 요청의 최초 grant. startLatch CAS를 이긴 호출만 1회 실행.
   fresh,
@@ -841,7 +841,7 @@ class OwnershipBroker {
     return op;
   }
 
-  // -- allocation 요청 기록 (§3.2 N8) ------------------------------------------
+  // -- allocation 요청 기록 (N8) ------------------------------------------
   final Set<String> _allocationRequests = {};
 
   /// 이 논리 연산이 보낸 reserve/begin/enterOrCoalesce 요청을 첫 await 전에 기록한다.
@@ -855,7 +855,7 @@ class OwnershipBroker {
   bool ownsAllocation(String requestId, {required bool replayed}) =>
       _allocationRequests.contains(requestId);
 
-  // -- enter 분류 (규칙 §3.2 N0~N7) ------------------------------------------
+  // -- enter 분류 (규칙 N0~N7) ------------------------------------------
 
   static const _firstGrantCode = {
     OpKind.unit: 'Running',

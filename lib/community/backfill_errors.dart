@@ -1,4 +1,4 @@
-// 1회 전송(raw_backfill) 오류 분류·간격 (CLIENT-RULES 1절, PC `community_raw_backfill.classify_backfill_error` 와 같은 표).
+// 1회 전송(raw_backfill) 오류 분류·간격 (PC `community_raw_backfill.classify_backfill_error` 와 같은 표).
 //
 // - 일시적(transient): 네트워크·시간 초과·공식 사이트 5xx/429·`result` 없는 응답·다른 작업의 잠금(sync_busy)·
 //   로컬 DB 잠김·커뮤니티 서버 503 maintenance/5xx/429. 신고별 시도 횟수에 넣지 않고 run 을 paused 로 둔다.
@@ -76,7 +76,7 @@ String? transientBackfillReason(Object error) {
   return null;
 }
 
-/// 규칙 문서 1절의 분류 함수(`classify_backfill_error(exc) -> 'transient'|'fixed'`).
+/// 규칙 문서의 분류 함수(`classify_backfill_error(exc) -> 'transient'|'fixed'`).
 String classifyBackfillError(Object error) =>
     transientBackfillReason(error) == null ? 'fixed' : 'transient';
 
@@ -99,7 +99,7 @@ int holdBackoffSeconds(int holdCount) {
 /// 처음 보류된 뒤 이 기간이 지나면 `stale=true`(지우지 않고 하루 1번 계속 시도).
 const int holdStaleSeconds = 30 * 24 * 3600;
 
-/// 공식 로그인 사유(1절 표 밖 — 지금 규칙 그대로 자기 간격을 쓴다).
+/// 공식 로그인 사유(표 밖 — 지금 규칙 그대로 자기 간격을 쓴다).
 const officialLoginReasons = {
   'official_login_required',
   'official_login_retry',

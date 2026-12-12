@@ -392,7 +392,7 @@ void main() {
   test(
     'upload freshness outside the unit never uses the status handoff',
     () async {
-      // R6-A2(a): 단위 밖(!inUnit)에서 업로드 신선도를 물으면 상태 작업 증명
+      // 단위 밖(!inUnit)에서 업로드 신선도를 물으면 상태 작업 증명
       // 전달(acceptStatusHandoff)이 적용되지 않아야 한다. 전달을 업로드 쪽에도
       // 허용하는 회귀(H1)에서는 아래 둘 다 allowed가 된다.
       SharedPreferences.setMockInitialValues({
@@ -470,7 +470,7 @@ void main() {
   test(
     'an expired status proof cannot enter through the handoff',
     () async {
-      // R6-A2(b): last_success_at이 60초를 넘긴 상태 증명은 벽시계 만료로
+      // last_success_at이 60초를 넘긴 상태 증명은 벽시계 만료로
       // 거절(cloud_unavailable)되어 서비스가 설치되지 않아야 한다. 나이 검증을
       // 지우는 회귀(H4)에서는 설치가 성립해 서비스가 non-null이 된다.
       SharedPreferences.setMockInitialValues({

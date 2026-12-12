@@ -1,4 +1,4 @@
-// D221 RECOVERY-PLAN v2 §1.3/§1.4 (D1): the control-only private source over a REAL community store
+// RECOVERY-PLAN v2 §1.3/§1.4: the control-only private source over a REAL community store
 // (CommunityStore.open), a real personal DB and the real raw secure/prefs readers. Native is a scripted
 // invoker answering the frozen recoveryReply/recoverySequenceReply shapes; the lease runner records which
 // checkId each validation ran under. Expected values never enter the source: each refusal case changes one

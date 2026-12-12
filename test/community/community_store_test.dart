@@ -172,7 +172,7 @@ void main() {
     test('project namespace matches the PC rule', () {
       expect(projectNamespace('https://X.supabase.co/'), projectNamespace('https://x.supabase.co'));
       expect(projectNamespace(''), 'unconfigured');
-      // same digest as Python hashlib.sha256('https://x.supabase.co').hexdigest()[:16]
+      // Same digest as Python hashlib.sha256('https://x.supabase.co').hexdigest()[:16]
       expect(projectNamespace('https://x.supabase.co'), sha256.convert(utf8.encode('https://x.supabase.co')).toString().substring(0, 16));
     });
   });

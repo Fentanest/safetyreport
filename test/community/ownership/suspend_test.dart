@@ -1,5 +1,5 @@
 import '../sharing_fixture.dart';
-// D88 §5 "A 정지·공유 신고 삭제": server sessions are gone (401) and the
+// Server sessions are gone (401) and the
 // contributor is suspended (403 contributor_suspended). The app shows the
 // existing re-login / suspended notice and NEVER treats a 401 as an Auth-user
 // deletion: no local reset, no data removal, no consent-history reset.

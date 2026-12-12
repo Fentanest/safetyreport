@@ -257,7 +257,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   bool _loginRefused = false;
   String? _rejectedPolicyToken;
 
-  /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다(P3-1).
+  /// 서버는 동의 저장을 받았지만 이 휴대폰의 동의 기록을 남기지 못했다.
   /// 조용히 삼키지 않고 화면에 알린다. 다음 확인 때 게이트가 다시 남긴다.
   bool _localRecordFailed = false;
 
@@ -1596,7 +1596,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _checkedCandidate = null;
       }
       if (!await _bindingCurrent() || flow != _flowId) return;
-      // 이 휴대폰의 동의 기록을 남긴다. 실패해도 삼키지 않고 표시한다(P3-1).
+      // 이 휴대폰의 동의 기록을 남긴다. 실패해도 삼키지 않고 표시한다.
       // 다음 확인 때 게이트가 다시 남긴다.
       var recordOk = true;
       if (existing == null) {
@@ -1929,7 +1929,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       progress = await reader?.call(scope);
     } catch (_) {
       // 진행을 읽지 못했다: 이미 공유 중인 사용자에게 동의 화면을 다시 보이지 않고
-      // "진행을 불러오지 못함"을 따로 보인다(P3-10). 다음 확인에서 다시 읽는다.
+      // "진행을 불러오지 못함"을 따로 보인다. 다음 확인에서 다시 읽는다.
       progress = null;
     }
     if (!mounted) return;
@@ -2052,9 +2052,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       );
     }
     // 진행값이 실제로 있을 때만 진행 화면을 보인다. scope만 있거나 서버 허용만으로는
-    // "공유하고 있어요."를 보이지 않는다(가짜 성공 금지, P2-1).
+    // "공유하고 있어요."를 보이지 않는다(가짜 성공 금지).
     final showProgress = _progress != null;
-    // 이미 공유 중인데 진행값을 아직 못 읽었으면 동의 화면 대신 안내를 보인다(P3-10).
+    // 이미 공유 중인데 진행값을 아직 못 읽었으면 동의 화면 대신 안내를 보인다.
     final showProgressUnavailable = !showProgress && _alreadySharing;
     final restartActive = restartNotice != null;
     final obligationsBlocked =
@@ -2492,7 +2492,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 }
 
-/// D540: reports that can never be sent stay out of the "전송 대기" count and
+/// Reports that can never be sent stay out of the "전송 대기" count and
 /// get their own plain-language line instead.
 List<String> sharingProgressCountLines(ShareUploadProgress progress) => [
   '신고 확인 ${progress.checkedReports}건 / '

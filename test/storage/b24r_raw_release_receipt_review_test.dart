@@ -1,4 +1,3 @@
-// Reviewer(sol) b24-62b8e296 P2 evidence test, brought in unchanged (source: .team/reviews/b24-62b8e296-evidence/raw_release_receipt_review_test.dart).
 // Reviewer: a supported native release failure must not erase a real raw worker's close receipt.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print
 import 'dart:io';

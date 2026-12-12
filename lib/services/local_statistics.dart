@@ -14,7 +14,7 @@ class _AgencyAgg {
   int unclassified = 0;
 
   int totalFine = 0;
-  int fineAmountUnknown = 0; // S-05: 과태료인데 금액을 읽지 못한 건(0원과 구분)
+  int fineAmountUnknown = 0; // 과태료인데 금액을 읽지 못한 건(0원과 구분)
   int estimatedFineAmount = 0;
   int estimatedFineCount = 0;
 
@@ -337,7 +337,7 @@ class _MapCellAccumulator {
   String? addressHex;
   bool multipleAddresses = false;
   // 칸 전체 좌표 범위. SQL 그룹이 주소키로 더 잘게 나뉘어도(2026-10-05 후속 B) 묶음 판정은
-  // 칸 단위로 한다: 칸 안에 서로 다른 좌표나 서로 다른 장소 문구가 있으면 묶음(Sol 1차 M2).
+  // 칸 단위로 한다: 칸 안에 서로 다른 좌표나 서로 다른 장소 문구가 있으면 묶음.
   double? minLat, maxLat, minLng, maxLng;
   // 2026-10-05 후속 B: 칸 묶음 이름용 주소키별 집계(벡터 description 정본).
   // 키 = hex(주소키). keyDisplays/keyTexts 는 화면 문자열, displayHexes 는 비교용.
@@ -367,7 +367,7 @@ class _MapCellAccumulator {
     total += n;
     latSum += (r['lat'] as num).toDouble() * n;
     lngSum += (r['lng'] as num).toDouble() * n;
-    // 장소 문구 비교는 hex(바이트)로 한다(Dart 디코더가 맨 앞 BOM 을 지움). 빈 문구도 하나의 값이다(Sol 3차 중간4).
+    // 장소 문구 비교는 hex(바이트)로 한다(Dart 디코더가 맨 앞 BOM 을 지움). 빈 문구도 하나의 값이다.
     final text = (r['address']?.toString() ?? '').trim();
     final textHex = r['address_hex']?.toString() ?? '';
     if (addressHex == null) {
@@ -431,7 +431,7 @@ class _MapCellAccumulator {
             'pct': double.parse((e.value / total * 100).toStringAsFixed(1)),
           },
     ];
-    // 표시문구는 원문만 쓴다(비교용 hex 키가 화면에 나오지 않게, Sol 3차 낮음2).
+    // 표시문구는 원문만 쓴다(비교용 hex 키가 화면에 나오지 않게).
     final label = LocalDbService.clusterLabelFromKeyStats(keyCounts, {
       for (final key in keyCounts.keys)
         key: (keyDisplays[key]?.isNotEmpty ?? false)

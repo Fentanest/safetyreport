@@ -1,4 +1,4 @@
-// optlink-4.9.1 CREATION-SCOPE §6 F6 T2 (D245/D247/D248): pure decision + strict wire parser.
+// CREATION-SCOPE §6: pure decision + strict wire parser.
 // Inputs mirror creation-scope-fixtures CS25–CS30. The physical readers are covered by the
 // adapter tests; here every input is typed evidence, and every read failure must stay non-T.
 import 'dart:convert';
@@ -352,7 +352,7 @@ void main() {
     );
 
     test('an empty (0B) control file is PRESENT, so it is never T(a)', () {
-      // The native reader reports the 0B/literal empty control file as present (D228 input).
+      // The native reader reports the 0B/literal empty control file as present.
       expect(
         decideTransfer(
           ev(sharedFiles: copied(), control: TransferRead.present),

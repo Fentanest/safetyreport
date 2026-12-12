@@ -1,7 +1,7 @@
 // 서버↔모바일 계산 동등성 하네스. 서버 레포 scripts/dev/logic_parity_check.py 가 환경변수로 호출한다.
 // 가져온 모바일 DB 로 대시보드·통계·통계 요약을 설정 조합별로 계산해 JSON 으로 쓴다(서버가 같은 조합으로 계산해 비교).
-// 환경변수가 없으면 건너뛴다(일반 flutter test 에는 영향 없음). 임시 폴더만 쓰고 끝나면 지운다(결정 D-8).
-//   SR_LP_MOBILE_DB=<모바일 DB>  SR_LP_OUT=<결과 JSON 경로>
+// 환경변수가 없으면 건너뛴다(일반 flutter test 에는 영향 없음). 임시 폴더만 쓰고 끝나면 지운다.
+// SR_LP_MOBILE_DB=<모바일 DB> SR_LP_OUT=<결과 JSON 경로>
 import 'dart:convert';
 import 'dart:io';
 

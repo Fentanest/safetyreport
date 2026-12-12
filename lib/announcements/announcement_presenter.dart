@@ -45,7 +45,7 @@ class AnnouncementPresenter {
 
   /// 메인 화면 진입 때 부른다. 아무것도 던지지 않는다. 이미 표시 중이면 바로 돌아온다.
   ///
-  /// [openModeSwitch] 는 설정의 모드 변경 흐름(`_confirmModeReset`)을 여는 콜백(B 가 연결).
+  /// [openModeSwitch] 는 설정의 모드 변경 흐름(`_confirmModeReset`)을 여는 콜백.
   ///
   /// [stillAllowed]·[watch]: 팝업이 떠 있는 동안 [watch] 가 바뀌고 [stillAllowed] 가 false 가 되면(게이트가 막힘·필수 버전
   /// 잠금) 팝업을 닫고 멈춘다. 그 공지는 "닫기"로 치지 않는다(다음에 다시 보인다).

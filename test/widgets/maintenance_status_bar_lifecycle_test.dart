@@ -1,4 +1,4 @@
-// SQ-P04 — 서버 유지보수 상태 확인은 앱이 백그라운드면 멈추고, 복귀하면 즉시 한 번 확인한 뒤 다시 돈다.
+// — 서버 유지보수 상태 확인은 앱이 백그라운드면 멈추고, 복귀하면 즉시 한 번 확인한 뒤 다시 돈다.
 // 결과가 같으면 다시 그리지 않는다.
 import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart' as widgets show debugOnRebuildDirtyWidget;

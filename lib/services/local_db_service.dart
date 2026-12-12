@@ -86,7 +86,7 @@ part 'official_account_change.dart';
 part 'local_owner/owner_change.dart';
 
 /// registry 현행 기관 표시(확인된 1:1 승계만). 스냅샷 미로드·미확정이면
-/// 원문으로 폴백한다 — PC `_apply_registry_agency_display` 와 같은 규칙.
+/// 원문으로 폴백한다.
 /// [code] 는 원문 기관코드(TEXT·nullable), [raw] 는 원문 기관명이다.
 String registryDisplayAgency(Object? code, String raw) {
   final trimmed = raw.trim();
@@ -111,7 +111,7 @@ String changeMapAgencyDisplay(Map<dynamic, dynamic> r) {
 }
 
 /// registry 현행 표시 + 통계 키. 스냅샷 미로드면 (원문 표시, src 키)로
-/// 폴백한다 — PC `_apply_registry_agency_display` 와 같은 규칙(키 포함).
+/// 폴백한다(키 포함).
 /// 미확정도 항상 값을 낸다(호출자가 비어 제외 판단).
 ({String display, String key}) registryKeyedAgency(Object? code, String raw) {
   final trimmed = raw.trim();
@@ -191,7 +191,7 @@ class LocalDbService {
   static Database? _db;
   static Future<Database>? _initFuture;
 
-  /// 시험 전용: [_open] 진행 중 상태([openingInProgress])를 부하 없이 재현한다(이슈 183).
+  /// 시험 전용: [_open] 진행 중 상태([openingInProgress])를 부하 없이 재현한다.
   @visibleForTesting
   static Future<void> Function()? beforeOpenForTest;
 
@@ -203,7 +203,7 @@ class LocalDbService {
 
   /// 진행 중인 공유 DB 열기([_initFuture])가 끝날 때까지 기다린다.
   /// 교환 잠금을 잡기 전이나 재시도 대기에서 불러 「DB를 여는 중」과
-  /// 「다른 교환이 쥐고 있음」을 구분한다(이슈 183).
+  /// 「다른 교환이 쥐고 있음」을 구분한다.
   static Future<void> waitForPendingOpen() async {
     Future<Database>? waited;
     while (_db == null) {
@@ -248,9 +248,9 @@ class LocalDbService {
     }
   }
 
-  /// 데모 계정(심사용)은 별도 파일을 쓴다(결정 D-7, M-24). 원천은 설정 키 standaloneDemoMode.
+  /// 데모 계정(심사용)은 별도 파일을 쓴다. 원천은 설정 키 standaloneDemoMode.
   /// 모드를 바꾸는 쪽은 [closeDb] 를 불러 다음 접근 때 맞는 파일이 열리게 한다.
-  /// 다른 서비스가 reports 를 직접 고친 뒤 부른다(화면 캐시 비우기 — M-5).
+  /// 다른 서비스가 reports 를 직접 고친 뒤 부른다(화면 캐시 비우기).
   static void invalidateCaches() => _invalidateProjectRowsCache();
 
   /// 데모 계정(심사용) DB 파일 이름.
@@ -303,8 +303,8 @@ class LocalDbService {
     onUpgrade: _refuseLegacyUpgrade,
   );
 
-  // ── 공유 연결과 백그라운드 작업 (M-25) ──────────────────────────────────
-  // 동기화·자동 동기화·지오코딩 백필은 공유 연결로 오래 쓴다. 예전엔 백업·복원·데모 전환·로그아웃이
+  // ── 공유 연결과 백그라운드 작업 ──────────────────────────────────────────
+  // 동기화·자동 동기화·지오코딩 백필은 공유 연결로 오래 쓴다. 백업·복원·데모 전환·로그아웃이
   // 그 사이 연결을 닫아 진행 중인 쓰기가 "database is closed" 로 깨졌다.
   static int _backgroundWork = 0;
   static Completer<void>? _backgroundIdle;
@@ -520,7 +520,7 @@ class LocalDbService {
   static const mobileMinSupportedSchema = 17;
 
   /// 서버 DB 스키마 버전(PRAGMA user_version). contracts/storage-contract.json 의 schema_version.server 와 같아야 한다(테스트가 확인).
-  /// 과거 저장 계약/fixture 값. D178 이후 가져오기·변환에는 사용하지 않는다.
+  /// 과거 저장 계약/fixture 값. 가져오기·변환에는 사용하지 않는다.
   static const serverSchemaVersion = 7;
 
   /// 과거 계약의 하한. 모든 외부 PC 형식은 버전과 무관하게 거절한다.
@@ -563,7 +563,7 @@ class LocalDbService {
       upgradeRunning = true;
       DbOptimizeState.notifyChanged();
       try {
-        // 데모 DB(심사용 합성 데이터)는 실제 계정의 커뮤니티 데이터셋과 무관하다 — 선회전하지 않는다(Sol 재검증 2).
+        // 데모 DB(심사용 합성 데이터)는 실제 계정의 커뮤니티 데이터셋과 무관하다 — 선회전하지 않는다.
         // 버전 16 DB 는 제자리 변환(백업 → 열 추가·분류 다시 정하기 → 행 수 대조 → 커밋)으로 신고·수정값·판단을 그대로 둔다.
         await migrateInPlace(path);
         // 버전 17 DB 는 상세 원본 표만 추가한다(백업 → 표 생성 → 버전 → 커밋, 실패하면 무변경).
@@ -726,7 +726,7 @@ class LocalDbService {
   /// (`communityRebuildRequiredVersion` 과 같아야 한다 — 시험이 확인).
   static const pcImportStandardVersion = 'source-rebuild-2026-10-11.1';
 
-  /// PC 3.1.0(새 분류 기준·1회 다시 불러오기) 출시일 2026-10-12 00:00 KST. 이보다 늦게 받은 상세 원본만 새 기준 자료로 본다.
+  /// 새 분류 기준·1회 다시 불러오기 출시일 2026-10-12 00:00 KST. 이보다 늦게 받은 상세 원본만 새 기준 자료로 본다.
   static const pcSourceStandardSince = '2026-10-11T15:00:00Z';
 
   /// DB 업그레이드(17→18 등)가 지금 도는가. 시작 화면 하단 "DB 최적화 중입니다…" 표시에 쓴다(명세 3-4).
@@ -998,7 +998,7 @@ class LocalDbService {
   /// [snapshot]은 게이트 시점의 로컬 주인 고정값이다. refresh가 같은 값인지
   /// 대조해 도중 계정·확인 변경(A→B→A 포함)을 버린다.
   /// 실행 모드 선택은 판정의 몫이다. 이 게이트는 localOnly 같은 경로 표식을
-  /// 돌려주지 않는다(D213 — 경로는 assessment가 정한다).
+  /// 돌려주지 않는다(경로는 assessment가 정한다).
   @visibleForTesting
   static Future<
     ({
@@ -1131,7 +1131,7 @@ class LocalDbService {
     }
   }
 
-  /// 같은 주인임을 확인했을 때만 격리 표시를 푼다(이슈 182, D617).
+  /// 같은 주인임을 확인했을 때만 격리 표시를 푼다.
   ///
   /// [kakaoId] 와 DB 주인이 모두 비어 있지 않고 정확히 같을 때만
   /// `communityOwnerQuarantined` 를 지우고 true 를 돌려준다. DB 주인이 비었거나
@@ -1224,13 +1224,13 @@ class LocalDbService {
   }) async {
     _refuseDuringBackgroundWork('신고 내역을 지울');
     // 백업·복원과 같은 파일 배타 구간: 막 시작한 작업은 끝날 때까지 기다리고, 그동안 새 동기화·화면은 [db] 에서 기다린다
-    // (지우는 도중이나 지운 뒤에 옛 작업이 신고를 다시 쓰지 않게 — Codex 검수 P1).
+    // (지우는 도중이나 지운 뒤에 옛 작업이 신고를 다시 쓰지 않게).
     return _withFileExclusive(
       () => _wipeReportDataLocked(reason, thenOwner, scopeRoot: scopeRoot),
     );
   }
 
-  /// D274 v4.5 검토 ④: 죽은 프로세스가 남긴 native 임시 사본(공유 신고가 담긴 community.db 사본,
+  /// 죽은 프로세스가 남긴 native 임시 사본(공유 신고가 담긴 community.db 사본,
   /// `cacheDir/transfer-incarnation-*`)을 지운다. 그 사본은 Android native만 만든다. 시험은 이 값을 바꾼다.
   @visibleForTesting
   static Future<void> Function() sweepTransferTempCopies =
@@ -1512,7 +1512,7 @@ class LocalDbService {
   /// 일관된 사본 `<db>.legacy_v<옛 버전>.<epoch ms>.bak`([copyReadOnlyDatabaseSnapshot], WAL 쓰기·값·타입 보존, 구형 Android 가능) + 무결성 검사 → [beforeReset](기본: 커뮤니티 dataset 선회전,
   /// 실패하면 아무것도 바꾸지 않음) → 표·보기 전부 DROP → 지금 스키마 CREATE → 남길 자료·`sync_meta[legacy_reset]` 기록 → 버전 → COMMIT.
   /// 반환: {from_version, backup, kept, dropped, at} (이전 버전 DB 가 아니거나 다른 연결이 먼저 끝냈으면 null).
-  /// 열린 DB 의 WAL 삭제·파일 이름 교체는 SQLite 가 손상 경로로 꼽으므로 하지 않는다(Sol 재검증 3). 다른 연결의 쓰기는 연결별 대기 한도 후 잠김 오류로 실패한다.
+  /// 열린 DB 의 WAL 삭제·파일 이름 교체는 SQLite 가 손상 경로로 꼽으므로 하지 않는다. 다른 연결의 쓰기는 연결별 대기 한도 후 잠김 오류로 실패한다.
   /// 서버 database.reset_legacy_database 와 같은 규칙(잠금 안 재확인·한 트랜잭션).
   @visibleForTesting
   static Future<Map<String, Object?>?> resetLegacyDatabase(
@@ -1576,7 +1576,7 @@ class LocalDbService {
         )) {
           await txn.execute('DROP VIEW "${r['name']}"');
         }
-        // 가상 표(FTS 등)를 먼저 지운다 — 그 보조 표를 함께 지우므로 나머지는 IF EXISTS(Sol 재검증 5).
+        // 가상 표(FTS 등)를 먼저 지운다 — 그 보조 표를 함께 지우므로 나머지는 IF EXISTS.
         final virtualTables = [
           for (final r in await txn.rawQuery(
             "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
@@ -1631,7 +1631,7 @@ class LocalDbService {
   }
 
   /// [sourcePath] 의 일관된 사본을 [target] 에 만든다 — `VACUUM INTO` 를 쓰지 않는다: 그 명령은 SQLite 3.27 부터라
-  /// Android 7~10(API 24~29, 기본 SQLite 3.9~3.22)에서 실패한다(Sol 재검증 4). 대신 새 파일에 원본을 ATTACH 하고
+  /// Android 7~10(API 24~29, 기본 SQLite 3.9~3.22)에서 실패한다. 대신 새 파일에 원본을 ATTACH 하고
   /// 한 읽기 트랜잭션(DEFERRED — 원본에는 읽기 잠금만)에서 원본 스키마(`sqlite_master.sql`)를 그대로 다시 만들고 표마다 `INSERT … SELECT *`,
   /// `sqlite_sequence`·`user_version` 도 옮긴다. 같은 트랜잭션이라 표 사이에도 같은 시점이고 WAL 에만 있던 쓰기도 들어간다.
   /// 끝나면 표별 행 수 비교와 `integrity_check`. 어긋나면 사본을 지우고 예외. 초기화 크롤링 사전 백업도 쓴다.
@@ -1708,7 +1708,7 @@ class LocalDbService {
 
   /// 목록 API 로 받은 값으로 이미 저장된 신고의 목록 값을 갱신한다(서버 database.title_to_sql 과 같은 규칙).
   /// 종결돼 상세를 다시 받지 않는 신고도 사이트에서 바뀐 상태·만족도(나중에 매긴 별점)가 반영된다.
-  /// 새 값이 비면 기존 값 유지, '참여 완료' 는 되돌리지 않는다(결정 D-3). 반환: 갱신한 신고 수.
+  /// 새 값이 비면 기존 값 유지, '참여 완료' 는 되돌리지 않는다. 반환: 갱신한 신고 수.
   static Future<int> updateTitlesFromList(
     List<Map<String, dynamic>> items,
   ) async => (await updateTitlesFromListChanged(items)).length;
@@ -1837,7 +1837,7 @@ class LocalDbService {
     return rows.isEmpty || rows.first['사진_촬영수'] == null;
   }
 
-  /// 이미 저장된 사진 촬영 시각(추정 과태료 입력, Astra fine-estimate 2026-10-12). 없으면 둘 다 null.
+  /// 이미 저장된 사진 촬영 시각(추정 과태료 입력). 없으면 둘 다 null.
   /// capture 는 상세 저장 전(트랜잭션 밖)에 일어나므로, 이번에 새로 못 읽었으면(주정차가 아니거나
   /// 이미 읽어 둠) 직전 저장값을 그대로 쓴다 — PC `_prefetch_derived` 의 existing 시드와 같은 역할.
   static Future<({String? first, String? last})> getStoredPhotoCapture(
@@ -2021,7 +2021,7 @@ class LocalDbService {
     }
   }
 
-  /// 화면용 보기: 사이트 원본(reports) 위에 사용자 수정값(report_override)을 덮는다(결정 D-1, 저장 계층 재설계 R3).
+  /// 화면용 보기: 사이트 원본(reports) 위에 사용자 수정값(report_override)을 덮는다.
   /// reports 는 원본을 담아 서버와 교환하고, 화면·통계는 이 보기를 읽는다(서버 merge 와 같은 뜻).
   /// 열이 추가될 수 있어 DB 를 열 때마다 다시 만든다. 주의: 이 보기가 참조하는 열은 DROP/RENAME 이 막히므로,
   /// 그런 마이그레이션은 먼저 `DROP VIEW IF EXISTS reports_effective` 를 해야 한다.
@@ -2097,7 +2097,7 @@ class LocalDbService {
     await db.execute(viewSql);
   }
 
-  /// v12(저장 계층 재설계 R1): 사용자 수정값·중복 판단 표. 서버 mysafety_report_override / mysafety_duplicate_decision 과 같은 구조.
+  /// v12: 사용자 수정값·중복 판단 표. 서버 mysafety_report_override / mysafety_duplicate_decision 과 같은 구조.
   static Future<void> _createStorageTables(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS report_override (
@@ -2121,9 +2121,8 @@ class LocalDbService {
     ''');
   }
 
-  /// v13(저장 계층 재설계 R3, M-14): 옛 DB 의 처리상태·종결여부·보완_미응답 정규화를 한 번만 한다.
-  /// 예전엔 DB 를 열 때마다 전 행에 돌고 오류를 삼켰다.
-  /// 서버 database._normalize_processing_layers 와 같은 네 단계(NULL 은 '' 로 보고 비교 — 2026-09-25 동등성 검수로 맞춤).
+  /// v13: 옛 DB 의 처리상태·종결여부·보완_미응답 정규화를 한 번만 한다.
+  /// 서버 database._normalize_processing_layers 와 같은 네 단계(NULL 은 '' 로 보고 비교).
   @visibleForTesting
   static Future<void> normalizeLegacyProcessingStatesForTest(
     DatabaseExecutor database,
@@ -2208,7 +2207,7 @@ class LocalDbService {
       await _restoreReportContentFromRaw(db);
     }
     if (oldV < 15) {
-      // 2026-09-25 서버↔모바일 동등성 검수: NULL 상태 보정을 서버와 같게 다시 적용하고,
+      // NULL 상태 보정을 서버와 같게 다시 적용하고,
       // 서버에서 가져온 예전 데이터의 차량번호(다음 줄이 붙은 값)를 서버 repair_car_numbers 와 같게 고친다.
       await _normalizeLegacyProcessingStates(db);
       await _repairCarNumbersFromRaw(db);
@@ -2535,10 +2534,10 @@ class LocalDbService {
 
   // ── 신고 저장/업데이트 ─────────────────────────────────────────────────────
 
-  /// 크롤링한 신고 1건을 저장한다(저장 계층 재설계 R3, 서버 core/storage/reports_repo.py 와 같은 규칙).
+  /// 크롤링한 신고 1건을 저장한다(서버 core/storage/reports_repo.py 와 같은 규칙).
   /// - 기존 행은 사이트 열·계산 열만 UPDATE 한다. REPLACE 를 쓰지 않아 모델에 없는 열(사진 촬영 시각 등)이 지워지지 않는다.
   /// - 신고번호·신고명 같은 식별 정보는 빈 값으로 덮지 않는다.
-  /// - 별점·사유·만족도조사여부는 [ratingLookup] 에 따라(결정 D-2·D-3): 사이트 값이 있으면 사이트, 조회 실패·미시도면 기존 유지,
+  /// - 별점·사유·만족도조사여부는 [ratingLookup] 에 따라: 사이트 값이 있으면 사이트, 조회 실패·미시도면 기존 유지,
   ///   '참여 완료' 는 되돌리지 않는다.
   /// - 변경 판정(synced_at): [_syncedAtTrackedKeys] + 본문, NULL 과 '' 는 같게. 본문·entry_value 는 이전 값이 있을 때만 비교.
   /// - 상세 원본([rawDetail]): 신고 행과 같은 트랜잭션에서 report_detail_raw 에 upsert 한다
@@ -2640,7 +2639,7 @@ class LocalDbService {
           rating = null;
           ratingCause = '';
       }
-      // '참여 완료' 는 되돌리지 않는다 — 조회가 미참여를 확정했을 때만 예외(결정 D-3).
+      // '참여 완료' 는 되돌리지 않는다 — 조회가 미참여를 확정했을 때만 예외.
       final poll = ratingLookup == RatingLookup.confirmedNone
           ? '참여 가능'
           : existingPoll == '참여 완료' && r.pollStatus != '참여 완료'
@@ -2764,7 +2763,7 @@ class LocalDbService {
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
-      // D214: same fate as the original report/raw transaction. No witness
+      // Same fate as the original report/raw transaction. No witness
       // argument means the exact existing SQL path, including zero meta writes.
       final witness = captureCommitWitness;
       if (witness != null) {
@@ -2995,7 +2994,7 @@ class LocalDbService {
           'source': rawDetail.source,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
-      // D214 separate reparse hunk: the real capture callback produced this
+      // Separate reparse hunk: the real capture callback produced this
       // nonce BEFORE the personal transaction; post-save marking must prove
       // this transaction too. Null/legacy test callbacks add no SQL.
       final eventId = capResult?.eventId, local = capResult?.localDatasetId;
@@ -3414,7 +3413,7 @@ class LocalDbService {
         });
   });
 
-  /// 목록 카드·선택 동작·별점 판정이 쓰는 열(SQ-P06). 긴 본문(신고내용·처리내용·보완 내용)과
+  /// 목록 카드·선택 동작·별점 판정이 쓰는 열. 긴 본문(신고내용·처리내용·보완 내용)과
   /// 첨부·지도 URL, 매핑하지 않는 원문 열은 읽지 않는다. 상세 시트는 열 때 한 건을 다시 읽는다
   /// ([Report.detailLoaded] false → `showReportDetailSheet` 가 [getReport] 로 채운다).
   static const listCardColumns = <String>[
@@ -3690,7 +3689,7 @@ class LocalDbService {
     return projected.map((r) => _rowToReport(r)).toList();
   }
 
-  /// 엑셀 내보내기가 시트에 쓰는 값을 만드는 데 필요한 열(SQ-P03). 처리기관코드는 기관 표시명 해석에 쓴다.
+  /// 엑셀 내보내기가 시트에 쓰는 값을 만드는 데 필요한 열. 처리기관코드는 기관 표시명 해석에 쓴다.
   @visibleForTesting
   static const exportReportColumns = <String>[
     'ID',
@@ -3748,7 +3747,7 @@ class LocalDbService {
     return (rows.first['n'] as int?) ?? 0;
   });
 
-  /// 엑셀 내보내기 전용 페이지 읽기(SQ-P03).
+  /// 엑셀 내보내기 전용 페이지 읽기.
   ///
   /// [getReportsByCategory] 와 같은 조건·같은 순서(ID 오름차순 keyset, [_kListChunkSize] 행)로 읽되,
   /// [exportReportColumns] 만 읽고 페이지마다 같은 변환([_rowToReport])을 거친 [Report] 를 [onPage] 로 넘긴다.
@@ -3792,7 +3791,7 @@ class LocalDbService {
     }
   });
 
-  /// 동기화 엔진이 다시 받을 신고를 고를 때 쓰는 사이트 원본 상태(수정값 제외, 필요한 열만 — M-17).
+  /// 동기화 엔진이 다시 받을 신고를 고를 때 쓰는 사이트 원본 상태(수정값 제외, 필요한 열만).
   static Future<
     Map<String, ({String status, String finished, String supplementOpen})>
   >
@@ -3863,7 +3862,7 @@ class LocalDbService {
       where: '신고번호 = ?',
       whereArgs: [reportNumber],
     );
-    _invalidateProjectRowsCache(); // 별점은 대표건 선정에 쓰인다(M-4)
+    _invalidateProjectRowsCache(); // 별점은 대표건 선정에 쓰인다.
     return true;
   }
 
@@ -4131,14 +4130,14 @@ class LocalDbService {
     '발생시각',
     '사진_첫촬영',
     '사진_끝촬영',
-    // Astra 검토 항목 4(2026-10-11): fine_estimate.classify 가 SSNPC 코드로 세부 규칙(예: EP-03 소방차
+    // fine_estimate.classify 가 SSNPC 코드로 세부 규칙(예: EP-03 소방차
     // 전용구역)을 가른다. 이 열이 없으면 추정기가 코드를 못 봐 일반 주정차로 떨어지고, 코드만
     // 다른 신고가 같은 그룹으로 합쳐질 수도 있다 — GROUP BY 도 이 목록을 그대로 쓴다.
     'ssnpc_cd',
     'ssnpc_type',
   ];
 
-  /// 화면 "자료 변경" 판정용 쓰기 표시(SQ-P02): 연결 identity + TEMP 쓰기 revision + `PRAGMA data_version`.
+  /// 화면 "자료 변경" 판정용 쓰기 표시: 연결 identity + TEMP 쓰기 revision + `PRAGMA data_version`.
   /// 읽기 캐시 키와 같은 재료다. 같으면 마지막으로 본 뒤 이 DB 에 쓰기가 없었다는 뜻이다.
   static Future<String> readDataStamp() async {
     final d = await db;
@@ -4506,7 +4505,7 @@ class LocalDbService {
   }
 
   /// 문자열을 유니코드 코드포인트 순서로 비교한다(서버 Python 비교·SQLite BINARY 와 같음).
-  /// Dart `compareTo` 는 UTF-16 코드 단위 순서라 보조 평면 문자에서 달라진다(Sol 1차 L1).
+  /// Dart `compareTo` 는 UTF-16 코드 단위 순서라 보조 평면 문자에서 달라진다.
   static int compareCodePoints(String a, String b) {
     final ar = a.runes.iterator, br = b.runes.iterator;
     while (true) {
@@ -4578,8 +4577,8 @@ class LocalDbService {
   }
 
   /// 지도 계산용 신고별 표(temp): 지도 칸 집계에 쓰는 열 + effective 좌표·주소키·장소 문구.
-  /// 모두 SQLite 안에서 만든다(행을 Dart 로 올리지 않음, Sol 2차 중간2). 칸 집계·meta 는 이 표만 읽어
-  /// ID 가 비거나 NULL 인 신고도 빠지지 않는다(Sol 2차 중간1). 주소키·문구는 [mapStripCodePoints] 로 strip.
+  /// 모두 SQLite 안에서 만든다(행을 Dart 로 올리지 않음). 칸 집계·meta 는 이 표만 읽어
+  /// ID 가 비거나 NULL 인 신고도 빠지지 않는다. 주소키·문구는 [mapStripCodePoints] 로 strip.
   /// address 면 같은 주소키 신고들의 유효 공식 좌표 중 가장 많이 나온 쌍(동률이면 위도→경도 작은 것).
   /// DB revision·모집단·핀 기준이 같으면 다시 만들지 않는다. 트랜잭션이 되돌려지면 표도 되돌려지므로
   /// 호출자는 실패 때 [_mapEffectiveKeys] 를 비운다.
@@ -4636,7 +4635,7 @@ class LocalDbService {
         await d.execute('CREATE INDEX temp.${pairs}_key ON $pairs(addr_key)');
         checkCancelled();
         // 주소키마다 승자 한 쌍을 한 번만 고른다(건수 최대 → 위도 최소 → 경도 최소). window 함수를 쓰지 않고
-        // GROUP BY 세 단계로 고른 뒤 고유 인덱스로 각 신고에 적용한다(Sol 3차 중간2: 신고마다 후보 재탐색 제거).
+        // GROUP BY 세 단계로 고른 뒤 고유 인덱스로 각 신고에 적용한다(신고마다 후보 재탐색 제거).
         final best = 'sr_map_best_${++_statsQuerySerial}';
         try {
           await d.execute(
@@ -4732,7 +4731,7 @@ class LocalDbService {
 
   /// 시험 전용: 지도 칸으로 묶기 직전의 (effective 위도, 경도, 주소키)별 건수.
   /// [computeReportMapStats] 와 같은 표·같은 모집단을 쓴다. 공용 벡터의 점 집합을
-  /// 한 번의 조회로 비교하는 데 쓴다(Sol 1차 M5).
+  /// 한 번의 조회로 비교하는 데 쓴다.
   @visibleForTesting
   static Future<List<Map<String, Object?>>> debugMapEffectivePoints({
     String? year,
@@ -4838,7 +4837,7 @@ class LocalDbService {
           filterQuery: filterQuery,
         );
         // 신고별 effective 좌표 표(핀 기준 적용, 주소키는 Dart trim). coords 면 좌표는 원값 그대로다.
-        // revision·모집단·핀 기준이 같으면 다시 만들지 않는다(Sol 1차 M1·M6).
+        // revision·모집단·핀 기준이 같으면 다시 만들지 않는다.
         const eff = _mapEffectiveTable;
         await _ensureStatsMapEffective(
           d,
@@ -4863,7 +4862,7 @@ class LocalDbService {
                   'SELECT COUNT(*) AS total, COUNT(lat) AS geo, '
                   "COUNT(CASE WHEN lat IS NULL AND addr_display != '' THEN 1 END) AS missing, "
                   // 2026-10-05 후속 A(서버 정의가 정본): effective 좌표가 있는 신고의 서로 다른
-                  // (위도, 경도, 주소키) 수. 실수는 문자열로 바꾸지 않고 숫자 그대로 비교한다(Sol 1차 M3).
+                  // (위도, 경도, 주소키) 수. 실수는 문자열로 바꾸지 않고 숫자 그대로 비교한다.
                   '(SELECT COUNT(*) FROM (SELECT DISTINCT lat, lng, addr_key FROM temp.$eff WHERE lat IS NOT NULL)) AS address_groups '
                   'FROM temp.$eff',
                 ),
@@ -5139,7 +5138,7 @@ class LocalDbService {
             basis: basis,
           );
           // 묶음 기준도 지도와 같은 주소키(e.addr_key, strip 만)로 한다. coords 목록의 기존 키
-          // (sr_missing_addresses, 내부 공백 합침)와 다르다(Sol 2차 중간3).
+          // (sr_missing_addresses, 내부 공백 합침)와 다르다.
           // e 는 ID·addr_key 만 노출하되 ID 는 eff_id 로 내보내 필터 열(r.ID)과 겹치지 않게 한다.
           source =
               '$effectiveReportsView r JOIN (SELECT ID AS eff_id, addr_key FROM temp.$_mapEffectiveMissingTable '
@@ -5382,7 +5381,7 @@ class LocalDbService {
     Map<String, dynamic> r, {
     bool detailLoaded = true,
   }) {
-    // 같은 변환 두 벌을 하나로(M-30): 기본 변환 + 중복 건수만 덧붙인다.
+    // 같은 변환 두 벌을 하나로: 기본 변환 + 중복 건수만 덧붙인다.
     return _rowToReport(r, detailLoaded: detailLoaded).copyWith(
       totalCount: (r['total_count'] as num?)?.toInt() ?? 0,
       validCount: (r['valid_count'] as num?)?.toInt() ?? 0,
@@ -5415,7 +5414,7 @@ class LocalDbService {
     _invalidateProjectRowsCache();
   }
 
-  /// DB 에 있는 현재 목록을 읽어 더하거나 뺀다(화면 메모리의 옛 목록으로 덮지 않음 — M-7). 결과 목록을 돌려준다.
+  /// DB 에 있는 현재 목록을 읽어 더하거나 뺀다(화면 메모리의 옛 목록으로 덮지 않음). 결과 목록을 돌려준다.
   static Future<Set<String>> changeWatchlist({
     Iterable<String> add = const [],
     Iterable<String> remove = const [],
@@ -5430,7 +5429,7 @@ class LocalDbService {
     return next;
   }
 
-  /// 감시목록의 원천은 sync_meta 'watchlist'. reports.감시목록 은 거기서 계산한 표시값이다. 한 트랜잭션으로 쓴다(M-6).
+  /// 감시목록의 원천은 sync_meta 'watchlist'. reports.감시목록 은 거기서 계산한 표시값이다. 한 트랜잭션으로 쓴다.
   static Future<void> _writeWatchlist(
     Transaction txn,
     Set<String> numbers,
@@ -5570,8 +5569,7 @@ class LocalDbService {
     final now = DateTime.now();
     final syncedAt = now.millisecondsSinceEpoch;
     final seededAt = now.toIso8601String();
-    // 2026-10-11: 화면쪽 5분류 전환과 함께 데모도 5분류로 늘렸다(known_defects_test.dart 의
-    // trafficReports+parkingReports+safetyReports+livingReports+otherReports==100 단언도 같이 고쳤다).
+    // 2026-10-11: 화면쪽 5분류 전환과 함께 데모도 5분류로 늘렸다.
     const categories = ['traffic', 'parking', 'safety', 'living', 'other'];
     const titles = [
       '신호 위반',
@@ -5781,7 +5779,7 @@ class LocalDbService {
     try {
       // External restore accepts exactly one main file. Open only a fresh private
       // copy, never discover or read companions beside the selected source.
-      // WAL-header legacy Android backups remain supported (D178).
+      // WAL-header legacy Android backups remain supported.
       final input = join(tmpDir.path, 'input.db');
       await DatabaseFiles.copy(File(sourceDbPath), File(input));
       await copyReadOnlyDatabaseSnapshot(input, preparedDbPath);
@@ -5998,7 +5996,7 @@ class LocalDbService {
             }
           }
     }, path: destination);
-    // R2-3: 파일 복원(_replaceFromBackupLocked)과 같이 기본값
+    // 파일 복원(_replaceFromBackupLocked)과 같이 기본값
     // `recoverOwnerChange: true` 를 쓴다. 교체 전에 끊긴 주인 변경 저널을
     // 복구해, 반쯤 적용된 주인 변경 위에 DB 를 갈아 끼우지 않는다.
     // 여기까지 왔으면 교환이 끝났다(실패는 위에서 던진다).
@@ -6156,8 +6154,8 @@ class LocalDbService {
 
   /// 커뮤니티 dataset 선회전 (보수적): 개인 DB 파일을 교체하기 직전에 호출한다.
   /// 교체가 실패해도 되돌리지 않는다(초기화 1회 추가 비용). 저장소를 열지 못하면 중단한다.
-  /// 개인 DB 를 다른 데이터셋으로 바꾸기 직전: 커뮤니티 dataset 을 선회전한다(S-20, PC exchange.restore 와 같은 규칙).
-  /// 실패하면 교체하지 않는다 — 옛 journal 과 새 개인 DB 신고가 섞이는 것을 막는다(Sol 통합 검토 H-02).
+  /// 개인 DB 를 다른 데이터셋으로 바꾸기 직전: 커뮤니티 dataset 을 선회전한다(서버 exchange.restore 와 같은 규칙).
+  /// 실패하면 교체하지 않는다 — 옛 journal 과 새 개인 DB 신고가 섞이는 것을 막는다.
   static Future<void> _rotateCommunityDataset(
     String reason, {
     String? scopeRoot,
@@ -6191,7 +6189,7 @@ class LocalDbService {
     } catch (_) {}
   }
 
-  /// 모바일 백업 .db 로 현재 DB 를 바꾼다(저장 계층 재설계 R1d, M-11).
+  /// 모바일 백업 .db 로 현재 DB 를 바꾼다.
   /// 임시 사본에서 종류·버전 확인 → 마이그레이션 → 무결성 검사를 마친 뒤 `_commitImportedDatabase` 로 교체한다
   /// (기존 DB 는 `<db>.before_import.<시각>.bak` 으로 남기고(최근 3개) 실패하면 되돌린다). 앱 형식의 단일 파일만 받는다.
   /// [ticket]이 없거나 무효하면 거절한다. FLOW가 verifyForImport로 받아서 넘긴다.
@@ -6353,7 +6351,6 @@ class LocalDbService {
           standardRows.single['current'] == standardTotal;
       // 복원·되돌리기는 파일 안의 옛 활성 다시 불러오기 run 을 실행시키지 않는다: 준비 사본에 새 개인 세대를 발급하고
       // (옛 세대의 행은 보존만 한다), 기준을 만족한 백업이면 새 세대에 면제 근거를 함께 적어 최종 해시·교환 journal 로 발행한다.
-      // 이전에는 교환 뒤 공유 DB 에 best-effort 로 적어 실패·공유 DB 교체 때 다시 불러오기가 되살아났다(이슈 152).
       final newGeneration = await PersonalRebuildState.rotateGeneration(staged);
       if (restoreCurrentStandard) {
         await PersonalRebuildState.writeExemption(staged, newGeneration, {
@@ -6398,7 +6395,7 @@ class LocalDbService {
     return Map<String, dynamic>.from(rows.first);
   }
 
-  /// 사용자가 고친 필드 → 안전신문고 원본 값(편집 화면의 "수정됨"·원본 보기·되돌리기용, R4).
+  /// 사용자가 고친 필드 → 안전신문고 원본 값(편집 화면의 "수정됨"·원본 보기·되돌리기용).
   static Future<Map<String, String?>> getSiteValuesOfEditedFields(
     String reportId,
   ) async {
@@ -6428,8 +6425,8 @@ class LocalDbService {
     String reportId,
     Map<String, dynamic> values,
   ) async {
-    // 편집값은 사용자 수정값 표에 저장한다(결정 D-1, M-12). 사이트 원본(reports)은 그대로라 재조회가 편집을 되돌리지 않는다.
-    // 보낸 필드만 다루고, 원본과 같아지면(앞뒤 공백 무시) 수정값을 지워 원본으로 되돌린다(M-13).
+    // 편집값은 사용자 수정값 표에 저장한다. 사이트 원본(reports)은 그대로라 재조회가 편집을 되돌리지 않는다.
+    // 보낸 필드만 다루고, 원본과 같아지면(앞뒤 공백 무시) 수정값을 지워 원본으로 되돌린다.
     final d = await db;
     final siteRows = await d.query(
       'reports',
@@ -6484,7 +6481,7 @@ class LocalDbService {
       date: r['신고일'] as String? ?? '',
       responseDate: r['답변일'] as String? ?? '',
       agency: agency,
-      // NULL 보존: DB NULL 을 '' 로 바꾸면 다시 저장할 때 '' 가 된다(REVIEW2 중간-3).
+      // NULL 보존: DB NULL 을 '' 로 바꾸면 다시 저장할 때 '' 가 된다.
       agencyCode: r['처리기관코드'] as String?,
       manager: r['담당자'] as String? ?? '',
       status: r['처리상태'] as String? ?? '',

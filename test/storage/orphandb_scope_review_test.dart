@@ -1,6 +1,5 @@
 // ignore_for_file: avoid_print, annotate_overrides, implementation_imports, depend_on_referenced_packages, curly_braces_in_flow_control_structures, unnecessary_underscores
-// Reviewer(sol) orphandb-c202d49b evidence, brought in as a regression test.
-// P1 activity / P2 per-family and process-wide reclaim.
+// Activity / per-family and process-wide reclaim.
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';

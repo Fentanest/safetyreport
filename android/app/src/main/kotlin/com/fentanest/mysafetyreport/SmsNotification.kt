@@ -20,7 +20,7 @@ object SmsNotification {
     ) {
         val accepted get() = sender == Sender.NUMBER || sender == Sender.EXACT_NAME
     }
-    // Preserve v2.7.5's number-in-display contract, including names plus numbers.
+    // Number-in-display contract: a display that shows the name and the number is accepted.
     // Adjacent digits still reject longer numbers; formatting/+82 variants remain.
     private val number = Regex("(?<![0-9])(?:\\+82[ \\s-]*)?1600[ \\s-]*7395(?![0-9])")
     /** Strip only presentation controls observed in sender labels or defined as

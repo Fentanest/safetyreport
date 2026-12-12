@@ -168,7 +168,7 @@ Never _noReconfirmation(
 Never _invalidReconfirmation(ReconfirmationReason diagnostic) =>
     _noReconfirmation(ReconfirmationLocalFailure.evidence, diagnostic);
 
-/// External creation slot tied to this approval's immutable D370 owner digest.
+/// External creation slot tied to this approval's immutable owner digest.
 final class ReconfirmationProgress {
   const ReconfirmationProgress._(this.record, this.creation);
 

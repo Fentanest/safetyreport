@@ -1,9 +1,9 @@
-// 1회 전송 진행 보고·사용자 조치 알림을 "언제" 부를지 정하고 값을 만든다 — CLIENT-RULES 4-1·8절.
+// 1회 전송 진행 보고·사용자 조치 알림을 "언제" 부를지 정하고 값을 만든다.
 //
 // 전송·60초 간격·마지막 전송 기록은 D 의 [ProgressReporter]·[UserActionNotifier] 가 맡는다. 여기는:
 // - 보내는 때: ① 앱 시작·게이트 통과 뒤 1회(start) ② (state, phase, reason, official_login, optimize.*) 가 바뀜(state_change)
 //   ③ 진행 중이면 마지막 호출 뒤 10분(periodic) ④ done·none 이면 하루 1번(daily, KST 날짜). 개수만 바뀐 것은 보내지 않는다.
-// - 중지(5절)·필수 버전 잠금(6절) 중에는 진행 보고를 부르지 않는다(알림 판단은 잠금도 알려야 하므로 부른다).
+// - 중지·필수 버전 잠금 중에는 진행 보고를 부르지 않는다(알림 판단은 잠금도 알려야 하므로 부른다).
 // - 값: 개수와 상태 코드만(신고 ID·본문·URL 없음). `pace` 는 오늘(KST) 포그라운드 slice 수·백그라운드 실행 수.
 import 'dart:convert';
 
@@ -234,7 +234,7 @@ class BackfillProgress {
         staleHolds: staleHolds,
         updateRequired: lock.locked,
       );
-      // 중지(5절)·필수 버전 잠금(6절) 중에는 진행 보고를 부르지 않는다. 연결 전은 설정 단계 보고(4-2)가 맡는다.
+      // 중지·필수 버전 잠금 중에는 진행 보고를 부르지 않는다. 연결 전은 설정 단계 보고가 맡는다.
       if (trigger == null || lock.locked) return;
       if (await UploadPause.isPaused(store)) return;
       if (await store.activeContext() == null) return;
@@ -263,12 +263,12 @@ class BackfillProgress {
           }),
         );
       }
-      // 진행 보고가 503 maintenance 를 받았으면 5절 중지 처리로 넘긴다(D 가 meta 에 남긴 기록).
+      // 진행 보고가 503 maintenance 를 받았으면 중지 처리로 넘긴다(업로드 중지가 meta 에 남긴 기록).
       final maintenance = await ProgressReporter.lastMaintenance(store);
       if (maintenance != null) {
         await UploadPause.applyMaintenance(store, {
           'resume_at': maintenance['resume_at'],
-          // 503 쪽 문구가 없으면 applyMaintenance 가 저장된 문구를 그대로 둔다(R1-10).
+          // 503 쪽 문구가 없으면 applyMaintenance 가 저장된 문구를 그대로 둔다.
           'pause_message': maintenance['pause_message'],
         });
         await ProgressReporter.clearMaintenance(store);

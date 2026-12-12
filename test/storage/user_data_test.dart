@@ -1,4 +1,4 @@
-// 모바일 사용자 소유 데이터 보존 (저장 계층 재설계 R3, 결정 D-6).
+// 모바일 사용자 소유 데이터 보존.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

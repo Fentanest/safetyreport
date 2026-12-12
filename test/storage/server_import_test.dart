@@ -1,4 +1,4 @@
-// D178 replaces PC conversion with explicit refusal at every restore entry.
+// Replaces PC conversion with explicit refusal at every restore entry.
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';

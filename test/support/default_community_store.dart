@@ -3,7 +3,7 @@
 // (CreationScopeRoots → rootUnavailable/unsupportedHost), so product code that
 // opens the default store (`CommunityStore.open()`) cannot create it there.
 // This creates the default store once with an explicit test root and closes it:
-// the state of a phone after its first start. The product's later default open
+// The state of a phone after its first start. The product's later default open
 // reopens the existing file, which needs no creation root. Call it after
 // `databaseFactory.setDatabasesPath(dir)`.
 import 'package:path/path.dart' as p;

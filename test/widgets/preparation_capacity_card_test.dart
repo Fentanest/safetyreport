@@ -86,7 +86,7 @@ void main() {
     await control.dispose();
     await f.close();
   });
-  // FLOW D219 (63dc9131) reduced the settings card to guidance + revoke, so
+  // FLOW reduced the settings card to guidance + revoke, so
   // its "연결 준비 중" label and recheck button are retired UI. The live
   // requirement the card exercised stays here by value on the service the
   // button called (recheckPreparation, also what load() runs): CapacityWait

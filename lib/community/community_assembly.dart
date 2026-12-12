@@ -2,7 +2,7 @@ import '../services/community_auth_service.dart';
 import 'dart:io';
 // 공용 저장소(community.db)와 그 위의 공유 조립. 앱 시작과 앱 안 회복이 같은 함수를 쓴다.
 //
-// 검수 3회차 P2: 앱 시작 때 공용 저장소 열기가 실패하면 게이트(저장소 없음)·서버 대기 판정·
+// 앱 시작 때 공용 저장소 열기가 실패하면 게이트(저장소 없음)·서버 대기 판정·
 // 업로드 일시정지·공유 판정·작업 배선·진행 보고·공유 작업 시작이 모두 빠진 채로 남았고, 앱 안에서
 // 다시 조립하는 길이 없었다(재시작 말고는 회복 불가). 여기 함수들이 시작과 회복의 유일한 조립이다.
 import 'dart:async';
@@ -55,7 +55,7 @@ abstract final class CommunityAssembly {
   /// [CreationScopeFailure]는 빠짐없이 나눈다(새 값이 생기면 여기서 컴파일이 멈춘다).
   static String openFailureCode(Object error) => switch (error) {
     TransferQuarantinePending() => 'community_transfer_quarantine_pending',
-    // D274 §2.3: the restart step of this start did not finish (the record or claim failed); its own code.
+    // The restart step of this start did not finish (the record or claim failed); its own code.
     SharingRestartStepFailure(:final code) => code,
     CreationScopeException(:final code) => switch (code) {
       CreationScopeFailure.rootUnavailable =>
@@ -161,7 +161,7 @@ abstract final class CommunityAssembly {
     if (Platform.isAndroid) {
       unawaited(CommunityWiring.resumeStoredReconfirmation(store, CommunityAuthService.instance));
     }
-    // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
+    // 사용자 조치 알림 판단과 진행 보고 start(연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));
   }
 
@@ -184,7 +184,7 @@ abstract final class CommunityAssembly {
   /// 같은 순서·같은 함수로 조립하고 공유 작업을 시작한다. 동시에 여러 번 불려도 진행 중인 회복
   /// 하나를 함께 기다린다(조립·작업 시작은 한 번).
   ///
-  /// 되풀이할 수 있다(검수 4회차 P2): 단계가 중간에 던지면 그 예외를 호출자에게 그대로 내고,
+  /// 되풀이할 수 있다: 단계가 중간에 던지면 그 예외를 호출자에게 그대로 내고,
   /// 다음 회복이 끝난 단계는 건너뛰고 남은 단계를 잇는다. 게이트에 붙은 같은 저장소는 모순이
   /// 아니라 멈춘 회복의 흔적이다(붙인 값 자체는 맞으므로 되돌리지 않는다).
   static Future<CommunityRecovery> recoverInApp({

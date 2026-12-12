@@ -1,6 +1,6 @@
-/// D217: local private access is independent of sharing/server readiness.
+/// Local private access is independent of sharing/server readiness.
 /// This callback performs local owner/official-account/version checks only;
-/// core still validates the original file/scope/lease/gaps. D220 permits
+/// core still validates the original file/scope/lease/gaps. permits
 /// private work during an ownership hold; sharing alone remains blocked.
 enum RebuildPersonalAccess {
   ready,

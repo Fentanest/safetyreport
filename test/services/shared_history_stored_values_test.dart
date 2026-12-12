@@ -555,7 +555,7 @@ void main() {
         'payload_sha256': dataset,
         'eligible': 0,
         'personal_save_state': 'saved',
-        // D528: 비완료(eligible=0) 행도 정산 증거가 있어야 의무가 아니다.
+        // 비완료(eligible=0) 행도 정산 증거가 있어야 의무가 아니다.
         // 이 fixture 는 이미 저장·정산된 공유 DB 를 나타내므로 그 증거를 함께 둔다.
         'ack_status': 'stored',
         'receipt_id': _id,

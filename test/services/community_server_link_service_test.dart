@@ -181,7 +181,7 @@ void main() {
         expect(r.error!.kind, kind, reason: '$status $code');
       });
     });
-    // detail 안에 code 가 있는 FastAPI 모양도 읽는다.
+    // Detail 안에 code 가 있는 FastAPI 모양도 읽는다.
     final nested = CommunityServerLinkService.parseResponse(
       409,
       jsonEncode({
@@ -218,7 +218,7 @@ void main() {
       requestId: 'req-1',
       client: client,
     );
-    // disconnect 는 없앴다(2026-09-27 카카오 로그인 필수, 서버 경로 삭제).
+    // Disconnect 는 없앴다(2026-09-27 카카오 로그인 필수, 서버 경로 삭제).
     expect(seen.map((r) => r.url.path), [
       '/api/v1/community-auth/start',
       '/api/v1/community-auth/confirm',

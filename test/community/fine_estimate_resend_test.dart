@@ -214,13 +214,13 @@ void main() {
   });
 
   Future<void> seedReports() async {
-    // R1: 과태료 미확인 — fine_estimate 대상(disabled_parking).
+    // 과태료 미확인 — fine_estimate 대상(disabled_parking).
     await LocalDbService.upsertReport(
       _report(id: 'R1', fineInfo: '과태료'),
       'parking',
       _entryValue,
     );
-    // R2: 과태료 확정 — fine_estimate 대상 아님(계속 대상 아님).
+    // 과태료 확정 — fine_estimate 대상 아님(계속 대상 아님).
     await LocalDbService.upsertReport(
       _report(id: 'R2', fineInfo: '과태료: 100,000원'),
       'parking',
@@ -270,8 +270,7 @@ void main() {
       }
     });
 
-    // D234: 공유 재전송은 개인 저장이 확인된 관측만 보낸다. (옛 기대 "failed/pending이어도
-    // 즉시 journal 1/outbox 1"의 대체 — 지금은 보류, 개인 저장 확인 뒤 한 번 보낸다.)
+    // 공유 재전송은 개인 저장이 확인된 관측만 보낸다. 보류였다가 개인 저장 확인 뒤 한 번 보낸다.
     test(
       '$saveState 개인 저장이면 공유 재전송을 보류하고, 개인 저장 확인 뒤 나머지 최신 필드를 보존해 한 번 보낸다',
       () async {
@@ -389,7 +388,7 @@ void main() {
     }
   });
 
-  // D234: 사전 확인 뒤 발급 트랜잭션 사이에 원 관측의 개인 저장이 미확인으로 바뀌어도
+  // 사전 확인 뒤 발급 트랜잭션 사이에 원 관측의 개인 저장이 미확인으로 바뀌어도
   // 발급 트랜잭션 안의 대조가 마지막으로 막는다(capture의 재전송 대조를 직접 부른다).
   for (final saveState in ['failed', 'pending']) {
     test('발급 트랜잭션: 원 관측 개인 저장이 $saveState면 재전송 이벤트를 만들지 않는다', () async {
@@ -427,8 +426,7 @@ void main() {
     });
   }
 
-  // D234: 다른 scope(ds2/fp2)의 최신 payload를 현재 ds1/fp1로 새로 발급하던 옛 기대는
-  // 재라벨 금지(D206·D212·D215)로 대체 — 다른 scope는 발급 0, 같은 scope의 최신 보존은 유지.
+  // 다른 scope는 발급 0, 같은 scope의 최신 보존은 유지한다(재라벨 금지).
   test(
     '다른 scope의 최신 관측은 현재 scope로 재발급하지 않고, 같은 scope의 최신 관측은 그대로 보존한다',
     () async {
@@ -611,7 +609,7 @@ void main() {
       final latestPayload =
           jsonDecode(original['payload_json'] as String)
               as Map<String, dynamic>;
-      // journal 법규가 아니라 개인 DB 현재 법규로 판정한다(일반 캡처와 같은 입력).
+      // Journal 법규가 아니라 개인 DB 현재 법규로 판정한다(일반 캡처와 같은 입력).
       latestPayload['violation_law'] = '오래된 법규';
       latestPayload['agency_name'] = '트랜잭션 직전 관측';
       final canonical = canonicalJson(latestPayload);
@@ -916,7 +914,7 @@ void main() {
   test('재개: 이전 실행이 R1 까지 끝내고 멈췄으면 R1 은 다시 보지 않고 R2 부터', () async {
     final store = await _openStore();
     try {
-      // R1·R2 둘 다 fine_estimate 대상(disabled_parking, 과태료 미확인).
+      // 둘 다 fine_estimate 대상(disabled_parking, 과태료 미확인).
       for (final id in ['R1', 'R2']) {
         await LocalDbService.upsertReport(
           _report(id: id, fineInfo: '과태료'),
@@ -1037,7 +1035,7 @@ void main() {
     }
   });
 
-  // D234 ⑤: 문맥 없음은 세 경우를 나눈다.
+  // 문맥 없음은 세 경우를 나눈다.
   test('문맥 없음 · 동의 근거 없음(none — 미선택·최종 동의 전·철회): 공유 관측 0', () async {
     final store = await _openStore(activeContext: false);
     try {

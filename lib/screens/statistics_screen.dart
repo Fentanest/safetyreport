@@ -25,7 +25,7 @@ import '../theme/sr_tokens.dart';
 /// → 상세 통계(여섯 보기·검색·정렬·기관/담당자 카드) → 전국 안전신고 현황.
 /// 여섯 보기는 상세 영역의 집계 단위·기관 범위만 바꾼다(요약 수치는 그대로).
 class StatisticsScreen extends StatefulWidget {
-  /// Client 통계를 탭 재진입 때 다시 받을 기준 나이(SQ-P02 보완). 시험에서만 바꾼다.
+  /// Client 통계를 탭 재진입 때 다시 받을 기준 나이. 시험에서만 바꾼다.
   @visibleForTesting
   static Duration clientStatsMaxAge = const Duration(seconds: 60);
 
@@ -66,12 +66,12 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   bool? _wasActive;
   String? _datasetScope;
 
-  /// 마지막으로 반영한 자료 revision(SQ-P02). 숨은 동안 바뀌면 [_stale] 로 두고 다시 보일 때 읽는다.
+  /// 마지막으로 반영한 자료 revision. 숨은 동안 바뀌면 [_stale] 로 두고 다시 보일 때 읽는다.
   int? _dataRevision;
   bool _stale = false;
 
   /// Client 통계를 마지막으로 받아 온 시각. PC 쪽에서 알림 없이 바뀐 자료를 놓치지 않도록, 탭에 다시 들어왔을 때
-  /// 이보다 오래됐으면 지금 수치를 보인 채 다시 받는다(SQ-P02 보완). Standalone 은 [_dataRevision] 으로 충분하다.
+  /// 이보다 오래됐으면 지금 수치를 보인 채 다시 받는다. Standalone 은 [_dataRevision] 으로 충분하다.
   DateTime? _clientLoadedAt;
 
   @override
@@ -90,7 +90,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   /// build 에서 부른다(context.select 는 build 안에서만 쓸 수 있다). 다시 읽기는 다음 프레임에 한다.
   void _watchDependencies(BuildContext context) {
     final active = TickerMode.valuesOf(context).enabled;
-    // 이 화면이 쓰는 값만 구독한다(SQ-P07).
+    // 이 화면이 쓰는 값만 구독한다.
     final (
       scope,
       revision,
@@ -111,7 +111,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       _overview = null;
       _loading = true;
     } else if (_dataRevision != null && _dataRevision != revision) {
-      // 자료가 바뀌었다(SQ-P02). 숨은 동안에는 표시만 해 두고 다시 보일 때 한 번 읽는다.
+      // 자료가 바뀌었다. 숨은 동안에는 표시만 해 두고 다시 보일 때 한 번 읽는다.
       _stale = true;
     }
     _datasetScope = scope;
@@ -395,7 +395,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
       useSafeArea: true,
       builder: (_) => StatefulBuilder(
         builder: (sheetContext, setSheet) {
@@ -409,7 +409,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
             expand: false,
             builder: (_, controller) => Column(
               children: [
-                // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+                // 손잡이는 테마(showDragHandle)가 그린다.
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 16),
                   child: Align(
@@ -523,7 +523,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('통계'),
-        // 지도 진입은 앱바 한 곳(SQ-U16). 설정은 항상 맨 끝.
+        // 지도 진입은 앱바 한 곳. 설정은 항상 맨 끝.
         actions: [
           TextButton.icon(
             key: const ValueKey('stats-open-map'),
@@ -550,7 +550,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       onRefresh: _load,
       child: ListView.builder(
         key: const PageStorageKey('stats-list'),
-        // 가로 모드 좌우 컷아웃·내비 여백(SQ-U26).
+        // 가로 모드 좌우 컷아웃·내비 여백.
         padding: srPagePadding(
           context,
           const EdgeInsets.fromLTRB(12, 8, 12, 24),
@@ -1219,10 +1219,10 @@ class _RowCard extends StatelessWidget {
   void _openList(BuildContext context, {String? disposition, String? label}) {
     final agency = row.agency;
     final person = showPerson ? row.person : '';
-    // S-08: 통계 연도는 답변일 기준이므로 drilldown 도 답변일 범위로 좁힌다.
+    // 통계 연도는 답변일 기준이므로 drilldown 도 답변일 범위로 좁힌다.
     final responseDateStart = year == 'all' ? '' : '$year-01-01';
     final responseDateEnd = year == 'all' ? '' : '$year-12-31';
-    // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
+    // 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
     final condition = [agency, person].where((v) => v.isNotEmpty).join(' · ');
     final filter = ReportFilter(
       agency: agency,
@@ -1237,9 +1237,9 @@ class _RowCard extends StatelessWidget {
     );
     if (disposition != null || category == 'all') {
       // 분류별 탭과 같은 조회 조건(기관·담당자·법규·답변일·답변 완료)으로 연다. 조회 뒤 Dart 로 거르면
-      // 페이지가 비거나(후보 LIMIT 뒤 제외) 서버 검색을 못 써 전체를 내려받는다(Astra 교차 확인 2026-10-18).
+      // 페이지가 비거나(후보 LIMIT 뒤 제외) 서버 검색을 못 써 전체를 내려받는다.
       // 기관 키·담당자 정확 조건은 항상 담는다. 서버가 지원을 알리기 전이거나 구서버면 보내는 단계
-      // (ReportProvider 검색 요청)에서만 이름 조건으로 내린다 — 카드를 누른 시점의 미확인으로 잃지 않게(Astra 재감사).
+      // (ReportProvider 검색 요청)에서만 이름 조건으로 내린다 — 카드를 누른 시점의 미확인으로 잃지 않게.
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => FilteredListScreen(
@@ -1335,7 +1335,7 @@ class _RowCard extends StatelessWidget {
           'unclassified',
         ),
       ] else
-        // S-04: 대시보드 '처분 미확인'(교통, 처분이 '미확인')과 뜻이 달라 이름을 나눈다.
+        // 대시보드 '처분 미확인'(교통, 처분이 '미확인')과 뜻이 달라 이름을 나눈다.
         (
           '기타·미분류',
           row.unconfirmed,

@@ -1,4 +1,4 @@
-// D274 R2: Dart-side facts from their sources (design v4.5 B′, §8 정본 한 줄).
+// Dart-side facts from their sources (design v4.5 B′, §8 정본 한 줄).
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -292,7 +292,7 @@ void main() {
         sourceReason: SharingRestartSourceReason.boundIncarnationMismatch,
         requestedAtSec: 100,
       );
-      // The R1 blank decision reasons are request outcomes too (I0-1 outcome = every I0-3 reason wire).
+      // The blank decision reasons are request outcomes too.
       for (final reason in const [
         'recovery_pending',
         'archive_orphan',

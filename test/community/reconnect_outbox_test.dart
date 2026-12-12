@@ -123,7 +123,7 @@ void main() {
     });
   }
 
-  // D528·D542: eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 비완료(0) 행도
+  // Eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 비완료(0) 행도
   // 연결 재설정 때 같은 원문 증거로 새 연결에 재발급한다.
   test('context mismatch recovers an ineligible backup row too', () async {
     await mismatch();

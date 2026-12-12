@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../community/gate/community_account_client.dart';
-// 공유한 자료 전체 삭제(아직 구현하지 않는 기능)에서만 쓰던 import — 되살릴 때 함께 해제한다.
-// import '../community/upload_hooks.dart';
 import '../community/gate/community_gate.dart';
 import '../community/gate/community_device_label.dart';
 import '../screens/sharing_setup_screen.dart';
@@ -85,9 +83,9 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
     }
   }
 
-  // D219: 설정에서는 연동(카카오 로그인·동의)을 시작하지 않는다. 연동 진입은
+  // 설정에서는 연동(카카오 로그인·동의)을 시작하지 않는다. 연동 진입은
   // 지도 탭의 공유 버튼 하나뿐이다. 이 카드는 연동 중이면 공유 중 표시를,
-  // 아니면 지도 탭 안내만 보인다. 예전 연결 해제·로그아웃 버튼은 없앴다.
+  // 아니면 지도 탭 안내만 보인다.
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -279,7 +277,6 @@ class _CommunityAuthPromptState extends State<CommunityAuthPrompt> {
 /// - 동의 상태·정책 버전 표시, 철회(확인 대화상자 → `consent-revoke` → 즉시 게이트 복귀).
 ///   응답이 `stale_grant`(409)면 status 를 다시 받아 현재 grant 로 다시 요청한다.
 ///   성공 응답의 `lineage_active:false` 를 확인한 뒤에만 "철회됨"으로 표시한다.
-/// - `공유한 자료 삭제 요청`: 아직 구현하지 않는 기능이라 버튼·확인 창을 주석 처리했다(2026-09-27).
 /// - 연결 기기(writer) 상태·전환.
 class _CommunityShareSection extends StatefulWidget {
   const _CommunityShareSection({
@@ -360,8 +357,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
   Future<void> _revoke() async {
     var grantId = _gate.lastStatus?.consentGrantId;
     if (grantId == null || grantId.isEmpty) {
-      // 동의 정보를 아직 받지 못했다: 다시 시도할 철회가 없으니 '다시 시도'를 띄우지 않는다
-      // (P3-13). 상태를 한 번 다시 받아 보고, 받으면 그대로 철회를 이어 간다.
+      // 동의 정보를 아직 받지 못했다: 다시 시도할 철회가 없으니 '다시 시도'를 띄우지 않는다.
       try {
         await _gate.refreshNow(silent: true);
       } catch (error) {
@@ -449,82 +445,10 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
     }
   }
 
-  // 공유한 자료 전체 삭제(contributions-delete)는 아직 구현하지 않는 기능이다(2026-09-27 결정). 되살릴 때 이 주석을 해제한다.
-  // Future<void> _delete() async {
-  //   final controller = TextEditingController();
-  //   final ok = await showDialog<bool>(
-  //     context: context,
-  //     builder: (ctx) => AlertDialog(
-  //       title: const Text('공유한 자료 삭제 요청'),
-  //       content: Column(
-  //         mainAxisSize: MainAxisSize.min,
-  //         crossAxisAlignment: CrossAxisAlignment.start,
-  //         children: [
-  //           const Text(
-  //             '공개 지도와 통계에서 공유한 자료를 삭제합니다. '
-  //             '삭제 전에 수집한 사본은 다시 올릴 수 없습니다. '
-  //             '계속하려면 아래에 DELETE_MY_SHARED_REPORTS 를 입력하세요.',
-  //             style: TextStyle(fontSize: 13),
-  //           ),
-  //           const SizedBox(height: 12),
-  //           TextField(
-  //             controller: controller,
-  //             decoration: const InputDecoration(
-  //               border: OutlineInputBorder(),
-  //               hintText: 'DELETE_MY_SHARED_REPORTS',
-  //             ),
-  //           ),
-  //         ],
-  //       ),
-  //       actions: [
-  //         TextButton(
-  //           onPressed: () => Navigator.pop(ctx, false),
-  //           child: const Text('취소'),
-  //         ),
-  //         FilledButton(
-  //           onPressed: () => Navigator.pop(
-  //             ctx,
-  //             controller.text.trim() == 'DELETE_MY_SHARED_REPORTS',
-  //           ),
-  //           child: const Text('삭제 요청'),
-  //         ),
-  //       ],
-  //     ),
-  //   );
-  //   controller.dispose();
-  //   if (ok != true) {
-  //     if (ok == false && mounted) {
-  //       setState(() => _message = '확인 문구가 일치하지 않습니다.');
-  //     }
-  //     return;
-  //   }
-  //   await widget.run(() async {
-  //     final token = await _token();
-  //     if (token == null || token.isEmpty) {
-  //       setState(() => _message = '로그인이 필요합니다.');
-  //       return;
-  //     }
-  //     try {
-  //       // 로컬 표시 → 중앙 삭제 → 로컬 적용(Sol 2차 H-03a). 표시를 못 쓰면 중앙 삭제를 요청하지 않는다.
-  //       final outcome = await CommunityUploadHooks.requestDeletion(
-  //           () => widget.client.deleteContributions(accessToken: token));
-  //       // 'done'·'local_pending' 은 중앙 삭제가 끝난 경우 — 정리 결과(남은 표시 여부)에 맞춰 안내한다(Sol 4차 1).
-  //       var cleaned = true;
-  //       if (outcome == 'done' || outcome == 'local_pending') {
-  //         cleaned = await _gate.handleContributionsDeleted();
-  //       }
-  //       if (mounted) {
-  //         setState(() => _message = deletionOutcomeMessage(outcome, cleaned: cleaned));
-  //       }
-  //     } on CommunityAccountError catch (e) {
-  //       if (mounted) setState(() => _message = e.message);
-  //     }
-  //   });
-  // }
 
   @override
   Widget build(BuildContext context) {
-    // D219: 공유 중인 폰에만 공유 섹션을 보인다. 철회 진행·실패 중에도 보인다
+    // 공유 중인 폰에만 공유 섹션을 보인다. 철회 진행·실패 중에도 보인다
     // (진행 안내·다시 시도). 그 밖에는 숨긴다(위 안내 카드가 맡는다).
     final revoking = _gate.state.state == 'revoke_pending';
     final active = _gate.canEnter;
@@ -580,7 +504,7 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
             if (revoking) ...[
               const SizedBox(height: 8),
               Text(
-                // D292-1: 카카오 로그인이 끊긴 채(세션 없음·다시 로그인 필요, 계정이
+                // 카카오 로그인이 끊긴 채(세션 없음·다시 로그인 필요, 계정이
                 // 지워진 경우 포함) 기다리는 철회는 저절로 끝나지 않는다 — 다시
                 // 로그인해야 끝난다(CommunityReset.attempt·finishIfRejoined).
                 _kakaoLoginLost
@@ -609,11 +533,6 @@ class _CommunityShareSectionState extends State<_CommunityShareSection> {
                   onPressed: widget.busy ? null : _openDeleteRequest,
                   child: const Text('계정·자료 삭제 요청'),
                 ),
-                // 공유한 자료 전체 삭제(contributions-delete)는 아직 구현하지 않는 기능이다(2026-09-27 결정). 되살릴 때 이 주석을 해제한다.
-                // OutlinedButton(
-                //   onPressed: widget.busy ? null : _delete,
-                //   child: const Text('공유한 자료 삭제 요청'),
-                // ),
               ],
             ),
           ],

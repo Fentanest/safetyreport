@@ -61,7 +61,7 @@ void main() {
     'A27 absent provider cannot reset native storage or change mode preferences',
     () async {
       var calls = 0;
-      // 1591f403 이후: 전환자 없음 + 세션 잔존이면 전용 코드로 거절한다.
+      // 이후: 전환자 없음 + 세션 잔존이면 전용 코드로 거절한다.
       // 보호(호출 0·세션 보존·authority 불변)는 그대로 검증한다.
       await expectLater(
         SecureStorageMigration.resetForReauthentication(

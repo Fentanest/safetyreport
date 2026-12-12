@@ -1,4 +1,4 @@
-// Review fixes for the one-time raw upload (mobile-review 2, 9, 10, 11, 12, 13, 14).
+// One-time raw upload fixes.
 // Real LocalDbService (temporary FFI database) and a real community store; the official site is
 // replaced through the test hooks. Nothing here talks to a network.
 import 'dart:convert';
@@ -116,8 +116,7 @@ Future<void> seed(String id, CommunityStore store, {String survey = '참여 완�
   await store.setMeta('next_revision', '${revision + 1}');
 }
 
-/// D528: 저장 원문이 비완료(처리중)인 신고. 예전에는 prepare 가 not_eligible 로
-/// 제외했지만 이제는 백필 대상이다.
+/// 저장 원문이 비완료(처리중)인 신고. 백필 대상이다.
 Future<void> seedIneligible(String id, CommunityStore store) async {
   await seed(id, store, survey: '미참여');
   final envelope = envelopeFor(id);
@@ -537,7 +536,7 @@ void main() {
       expect(fake.enqueued.length, 2500);
       expect(counting.putCalls, 0, reason: '슬라이스 쓰기는 bulk로만');
       expect(counting.putAllCalls, greaterThan(0));
-      // filling 2500건. 답이 그대로(pending)인 영수증은 쓸 것도 없어 제외된다.
+      // Filling 2500건. 답이 그대로(pending)인 영수증은 쓸 것도 없어 제외된다.
       expect(counting.putAllRows, 2500);
       fake.stored = true;
       await runner.run(budget: 1000);

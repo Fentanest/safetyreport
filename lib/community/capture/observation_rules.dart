@@ -1,4 +1,4 @@
-// 커뮤니티 공유 DTO 규칙 (contracts/community-ingest/observation.md 2·3절).
+// 커뮤니티 공유 DTO 규칙 (contracts/community-ingest/observation.md 2).
 //
 // 순수 함수만 둔다. DB·파일·시계는 community_capture.dart 가 담당한다.
 // PC `services/parser.py` → 어댑터 입력 키와 같은 의미다.
@@ -31,10 +31,10 @@ String? cleanString(Object? value, int n) {
 
 bool _isControl(int rune) => (rune >= 0x00 && rune <= 0x1F) || rune == 0x7F;
 
-/// 원문 기관코드 계약 상한(observation.md §3 — 서버 edge·DB·JSON 스키마·PC와 동일, 1:1).
+/// 원문 기관코드 계약 상한(observation.md — 서버 edge·DB·JSON 스키마·PC와 동일, 1:1).
 const int agencyCodeLimit = 32;
 
-/// 길이 초과 원문 기관코드의 명시적 거절 사유(조용히 null 로 버리지 않음 — REVIEW3 낮음-1).
+/// 길이 초과 원문 기관코드의 명시적 거절 사유(조용히 null 로 버리지 않음 — 낮음-1).
 const String agencyCodeTooLong = 'source_agency_code_too_long';
 
 /// 원문 기관코드 정리: 공백 정리만 하고 자르지 않는다.
@@ -168,7 +168,7 @@ bool _isValidDate(String cand) {
 
 /// 금액 확정 규칙. (kind, confirmedWon) — kind 는 문법 불일치여도 앞머리로 판정.
 ///
-/// 계약(observation.md §3): 앞머리 `범칙금` → penalty, `과태료` → fine, 그 밖 → unknown.
+/// 계약(observation.md): 앞머리 `범칙금` → penalty, `과태료` → fine, 그 밖 → unknown.
 /// `combined` 는 예약값이라 만들지 않는다(PC `_parse_amount` 와 같음, 2026-10-16). 예전 모바일은 두 낱말이
 /// 함께 있으면 combined 를 냈다 — 그 journal 은 [refreshFineEstimate] 가 [isLegacyCombinedKind] 로 같은 판정으로 본다.
 ({String kind, int? confirmedWon}) parseAmount(
@@ -199,7 +199,6 @@ bool _isValidDate(String cand) {
   return (kind: kind, confirmedWon: won);
 }
 
-/// `^벌점:\s*([0-9]{1,4})\s*점$`, ≤1000.
 int? parsePenaltyPoints(Object? value) {
   final raw = value is String ? value.trim() : '';
   final m = RegExp(r'^벌점:\s*([0-9]{1,4})\s*점$').firstMatch(raw);
@@ -327,7 +326,7 @@ bool isLegacyCombinedKind(Object? journalKind, Object? rawAmount) {
 /// [input] 은 개인 DB 현재 행의 어댑터 입력(범칙금_과태료 원문·위반법규 포함)이다. 그 원문을 지금 규칙으로
 /// 읽은 금액 판정(amount.kind·confirmed_won, disposition)이 journal 의 것과 같을 때만 [buildPayload] 와 같은
 /// `estimateIfUnknown` 을 적용한다. 다르면(개인 저장 지연, 금액표 보정으로 확정 금액이 새로 읽힘) 추정을
-/// 싣지 않는다(PROJECT_RULES 3-2). journal 의 amount 는 바꾸지 않는다(확정 금액 갱신은 다음 실시간 수집).
+/// 싣지 않는다(PROJECT_RULES). journal 의 amount 는 바꾸지 않는다(확정 금액 갱신은 다음 실시간 수집).
 Map<String, Object?> refreshFineEstimate(
   Map<String, Object?> latestPayload,
   Map<String, Object?> input,
@@ -351,7 +350,7 @@ Map<String, Object?> refreshFineEstimate(
   return payload;
 }
 
-/// observation.md 3절 — 어댑터 입력 → 공유 payload (순수 함수).
+/// observation.md — 어댑터 입력 → 공유 payload (순수 함수).
 ///
 /// 어댑터 입력 키: processing_status, penalty_amount, report_date, response_date,
 /// processing_agency, agency_code, person_in_charge, car_number, violation_location,

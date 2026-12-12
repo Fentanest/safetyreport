@@ -1,5 +1,5 @@
 // OWNER creation guard lock through the boundary module (file_write_boundary): PrivateFiles.holdExclusiveLock.
-// Review condition 4: one holder per path in the whole process, identity compared at every transition (a
+// One holder per path in the whole process, identity compared at every transition (a
 // re-created file is detected even with a restored mtime), another process's non-blocking attempt is BLOCKED.
 // Android goes to native through the injectable storage platform (DatabaseStorage.debugNativeBridge).
 import 'dart:io';

@@ -1,4 +1,4 @@
-// 사용자 조치 알림(CLIENT-RULES 8절). 사용자가 해야 할 일이 있을 때만, 사유별로 하루 1번 알린다.
+// 사용자 조치 알림. 사용자가 해야 할 일이 있을 때만, 사유별로 하루 1번 알린다.
 //
 // - 알림: 앱에 이미 있는 채널(`com.fentanest.mysafetyreport/permissions` 의 `showNotification`)과 알림 권한 확인
 //   (`PermissionService.isNotificationPermissionGranted`)을 그대로 쓴다. 새 채널·권한 요청을 만들지 않는다.
@@ -26,7 +26,7 @@ class UserActionItem {
   final String reason;
   final int? count;
 
-  /// 알림 문구와 같은 안내 문장(앱 안 안내도 같은 문장, 8절 표).
+  /// 알림 문구와 같은 안내 문장(앱 안 안내도 같은 문장, 표).
   String get notificationText =>
       UserActionNotifier.notificationText(reason, count: count);
 
@@ -92,7 +92,7 @@ class UserActionNotifier {
   );
 
   /// WorkManager 백그라운드 엔진에는 위 채널이 없다(MainActivity·알림 엔진에만 등록). 그때는 이 키에 알림 내용을 쓰고,
-  /// Kotlin `SafetyReportApplication` 이 키 변경을 듣고 같은 채널(`app_push_v2`)로 띄운다(R1-6). 이름을 바꾸면 Kotlin 도 같이.
+  /// Kotlin `SafetyReportApplication` 이 키 변경을 듣고 같은 채널(`app_push_v2`)로 띄운다. 이름을 바꾸면 Kotlin 도 같이.
   static const prefsAlert = 'user_action_alert';
 
   static Future<void> _show(Map<String, Object?> args) async {

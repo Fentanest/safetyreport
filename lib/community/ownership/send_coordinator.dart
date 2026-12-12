@@ -1,4 +1,4 @@
-/// D95 §3~§5: the ONE ownership egress.
+/// The ONE ownership egress.
 ///
 /// Every community request that can reach the network is handed to the raw
 /// sink HERE and nowhere else. The shape is fixed by the design ruling:
@@ -39,7 +39,7 @@ import '../v3/client.dart'
     show V3Failure, V3PreSubmitFailure, V3PreSubmitRebuild;
 import 'applied_view.dart';
 
-/// Process-wide backend of the publication fence (D100-1): the native
+/// Process-wide backend of the publication fence: the native
 /// `community_ownership_publication` resource (JVM singleton + file lock in the
 /// attestation plugin), so the foreground engine, Worker engines and other
 /// processes exclude each other — not only callers inside one isolate.
@@ -224,7 +224,7 @@ class SpacedSendBudget implements SendBudget {
 /// Slice budget: `committed` counts business attempts that reached the raw
 /// sink; outstanding reservations are subtracted from what is available.
 ///
-/// OPEN DECISION (reported to the orchestrator): D95 §4 asks that own-snapshot
+/// OPEN DECISION (reported to the orchestrator): asks that own-snapshot
 /// (ownership-status) reads count against the slice's TOTAL limit. Existing
 /// slice tests pin the BUSINESS composition of `maxRequests` (e.g. ACK +
 /// receipt + manifest per slice), so those reads are recorded here as CONTROL
@@ -342,7 +342,7 @@ abstract final class RoutePolicy {
     'auth/v1/logout?scope=local': EgressKind.authPrep,
     'community-ingest-v3/attestation/nonce': EgressKind.authPrep,
     'community-ingest-v3/attestation/session': EgressKind.authPrep,
-    // D290 신호 함수: 토큰(만료 무관) 또는 토큰 없이 연결 증명으로 묻는다.
+    // 신호 함수: 토큰(만료 무관) 또는 토큰 없이 연결 증명으로 묻는다.
     'community-kakao-unlink-check': EgressKind.authPrep,
   };
 
@@ -522,7 +522,7 @@ class PreparedAttempt {
 
   /// The execution/credential context check of THIS attempt, re-run inside the
   /// publication window (after every fence/budget wait), before the
-  /// synchronous commit (EM-P2-C).
+  /// synchronous commit.
   final Future<bool> Function() current;
 }
 
@@ -573,7 +573,7 @@ class OwnershipEgress {
   @visibleForTesting
   static final debugSubmitted = <CommitPermit>[];
 
-  /// Off in production: the submission log is a test aid only (EM-P3-A).
+  /// Off in production: the submission log is a test aid only.
   @visibleForTesting
   static bool debugRecordSubmissions = false;
 
@@ -638,7 +638,7 @@ class OwnershipEgress {
         // token, no signing): the execution context, then the applied view.
         final r = readiness == null ? null : await readiness!();
         // The LAST awaited step: the execution/credential context is checked
-        // AFTER the final metadata read (720-P2-A), then commit synchronously.
+        // AFTER the final metadata read, then commit synchronously.
         if (!await prepared.current()) {
           throw const V3Failure('context_mismatch', retryable: false);
         }

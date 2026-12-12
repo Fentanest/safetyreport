@@ -1,5 +1,5 @@
 import 'dart:async' show FutureOr;
-// D219: 설정 카드는 연동 진입이 아니라 안내·철회만 한다.
+// 설정 카드는 연동 진입이 아니라 안내·철회만 한다.
 // 미연동 — 버튼 없이 안내만, 화면 진입만으로 206 요청 0.
 // 연동 — "동의 철회"만. 철회 성공 뒤 앱 계속 + 요청 0. 철회 실패 표시 + 다시 시도.
 // "카카오 로그아웃"·옛 동의 화면 진입이 화면 트리에 없음.
@@ -159,7 +159,7 @@ void main() {
     gate.canned = CommunityAccountStatus.parse(statusJson());
     await pumpCard(tester);
     expect(find.text('공유 중'), findsNothing);
-    // 안내 줄도 지도·대시보드와 같은 문구를 쓴다(b41). 공유 섹션의 같은 안내가 함께
+    // 안내 줄도 지도·대시보드와 같은 문구를 쓴다. 공유 섹션의 같은 안내가 함께
     // 보일 때는 문장을 두 번 적지 않는다.
     expect(find.text(WriterReconnectNotice.message), findsOneWidget);
     expect(find.textContaining('이 휴대폰에서 보내려면 지도 탭에서'), findsNothing);
@@ -209,7 +209,7 @@ void main() {
       find.textContaining('공유 끊기에 실패했어요'),
       findsOneWidget,
     );
-    // P2-17: 연결 문제가 아닌 실패에 "인터넷을 확인"을 권하지 않는다.
+    // 연결 문제가 아닌 실패에 "인터넷을 확인"을 권하지 않는다.
     expect(find.textContaining('인터넷'), findsNothing);
     expect(find.text('다시 시도'), findsOneWidget);
     await tester.tap(find.text('다시 시도'));
@@ -255,7 +255,7 @@ void main() {
   });
 
   test('settings card has no login or consent entry points', () {
-    // D219: 연동 진입은 지도 탭 버튼 하나뿐. 카드에 로그인·옛 동의 화면 진입이 없다.
+    // 연동 진입은 지도 탭 버튼 하나뿐. 카드에 로그인·동의 화면 진입이 없다.
     final src = File(
       'lib/widgets/community_account_card.dart',
     ).readAsStringSync();

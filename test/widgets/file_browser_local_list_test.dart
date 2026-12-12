@@ -1,4 +1,4 @@
-// SQ-P11: Standalone 파일 목록은 목록을 읽을 때 한 번만 비동기로 stat 하고,
+// Standalone 파일 목록은 목록을 읽을 때 한 번만 비동기로 stat 하고,
 // build·정렬에서 동기 파일 시스템 API 를 부르지 않으며, 무관한 Provider 알림으로 다시 그리지 않는다.
 import 'dart:io';
 
@@ -43,7 +43,7 @@ class _FakeSource extends LocalFileSource {
   }
 }
 
-/// build 중 동기 stat/type 조회를 센다(예전 코드는 항목마다 statSync, 정렬 비교마다 isDirectorySync).
+/// Build 중 동기 stat/type 조회를 센다(항목마다 statSync, 정렬 비교마다 isDirectorySync).
 class _SyncFsCounter {
   int statSync = 0;
   int typeSync = 0;

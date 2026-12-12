@@ -64,7 +64,7 @@ class CommunityAccountClient {
   /// timeout wrapper. An admitted owner can join it after closing transport.
   final void Function(Future<http.Response> actual)? onActualRequest;
 
-  /// 버전 헤더 값 형식(account-api.md·CLIENT-RULES 6-3). 맞지 않으면 헤더를 붙이지 않는다.
+  /// 버전 헤더 값 형식(account-api.md). 맞지 않으면 헤더를 붙이지 않는다.
   static final _versionHeaderPattern = RegExp(r'^[0-9][0-9A-Za-z.+_-]{0,39}$');
 
   /// 시험에서 내 버전을 바꾼다(null 이면 진입점이 읽어 둔 [AppVersion.value]).
@@ -79,7 +79,7 @@ class CommunityAccountClient {
       ? 'mobile/ios'
       : 'mobile/android';
 
-  /// community-account 의 **모든 요청**에 붙이는 버전 헤더(서버 기록용, 6-3). 버전을 모르면 빈 맵.
+  /// community-account 의 **모든 요청**에 붙이는 버전 헤더(서버 기록용). 버전을 모르면 빈 맵.
   static Future<Map<String, String>> versionHeaders() async {
     final version = await _appVersion();
     if (version == null || !_versionHeaderPattern.hasMatch(version)) {
@@ -430,7 +430,7 @@ class CommunityAccountClient {
 
   http.Client _open() => _client ?? http.Client();
 
-  /// D290 신호 함수에 묻는다(`community-account` 가 아닌 별도 함수, 계약은
+  /// 신호 함수에 묻는다(`community-account` 가 아닌 별도 함수, 계약은
   /// [KakaoUnlinkSignal]). [accessToken] 이 있으면 토큰 증명, 없으면 [userId] 와
   /// [connectionSecret] 의 연결 증명이다(Authorization 헤더 없음).
   ///
@@ -534,7 +534,7 @@ class CommunityAccountClient {
     final owned = _open();
     try {
       // Ownership egress is the only sink; HEAD's actual-request hook keeps
-      // observing the real in-flight Future (completion tracking, D77/M6).
+      // observing the real in-flight Future (completion tracking, M6).
       final res = await sendViaEgress(
         sink: owned,
         origin: supabaseUrl,
@@ -609,7 +609,7 @@ class CommunityAccountClient {
     }
   }
 
-  /// 응답 분류는 서버·auth 와 같은 규칙(client-rules §2, [classifyAccountResponse]).
+  /// 응답 분류는 서버·auth 와 같은 규칙(client-rules [classifyAccountResponse]).
   Map<String, Object?> _decode(
     int statusCode,
     String body,
@@ -667,7 +667,7 @@ class CommunityAccountError implements Exception {
   /// `writer_conflict` 의 `active_writer`(device_label·platform·source_app·created_at) 등 표시용 부가 정보.
   final Map<String, Object?> extra;
 
-  /// 일시 오류(네트워크·시간 초과·바쁨·요청 과다 등, client-rules §2). 아니면 게이트를 무효화한다.
+  /// 일시 오류(네트워크·시간 초과·바쁨·요청 과다 등, client-rules). 아니면 게이트를 무효화한다.
   final bool transient;
   final double? retryAfterSeconds;
   const CommunityAccountError({
@@ -900,7 +900,7 @@ class CommunityAccountStatus {
     },
   };
 
-  /// 게이트 관련 필드를 정해진 형으로 맞춘 뒤 보관한다(client-rules §1, 서버 normalize_status 와 같음).
+  /// 게이트 관련 필드를 정해진 형으로 맞춘 뒤 보관한다(client-rules 서버 normalize_status 와 같음).
   static CommunityAccountStatus parse(Map<String, Object?> json) =>
       CommunityAccountStatus(normalizeAccountStatus(json)!);
 }

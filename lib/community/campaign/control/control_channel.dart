@@ -67,7 +67,7 @@ class CampaignControlClient implements CampaignRequestPort {
     onCancelled: onCancelled,
   );
 
-  /// D240 `purpose:"bootstrap"` intent for the original bootstrap gateway's
+  /// `purpose:"bootstrap"` intent for the original bootstrap gateway's
   /// beginBootstrap/bootstrapDbVerified/bootstrapActualEnd only. Every other
   /// caller uses [request], whose ticket is UNKNOWN (purpose absent).
   ControlRequestIntent requestBootstrap({

@@ -1,10 +1,10 @@
-// D221 RECOVERY-PLAN v2 §2.3/§7.5 (D1): the gateway routes a BootstrapRequired opening by the native plan's
+// RECOVERY-PLAN v2 §2.3/§7.5: the gateway routes a BootstrapRequired opening by the native plan's
 // origin. `legacy_empty_exception_D228` and `none` stay the legacy adoption exactly as before; a
 // `verified_control_only` plan goes to the control-only source and never reaches the adoption; any other
 // origin is a typed refusal. The control-only notices are the exact contract bodies built from native's IDs.
 //
 // Native here is a scripted invoker that answers the frozen wire shapes (status → BootstrapRequired error,
-// observe → recoveryReply). The Kotlin host vertical runs only after K1a/K1b land (D2).
+// observe → recoveryReply). The Kotlin host vertical runs only after K1a/K1b land.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_approval.dart';

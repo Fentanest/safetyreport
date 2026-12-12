@@ -344,7 +344,7 @@ class ReportListCard extends StatelessWidget {
 
 /// 메타 정보 열 + 차량번호 칩.
 ///
-/// 칩은 먼저 자기 폭(글자 배율 반영)을 받고 메타 열이 남은 폭을 말줄임으로 쓴다(L-8).
+/// 칩은 먼저 자기 폭(글자 배율 반영)을 받고 메타 열이 남은 폭을 말줄임으로 쓴다.
 /// 칩이 행 폭의 [_chipMaxFraction] 을 넘으면(좁은 폭·큰 글자) 자르지 않고 메타 열 아래로 내린다.
 class _MetaAndCarNumber extends StatelessWidget {
   final List<ReportCardMetaItem> metaItems;

@@ -1,8 +1,8 @@
-// D274 "공유 새로 시작" — 살아 있는 프로세스 쪽(설계 v4.5 §1.2·§1.3·§2.1·§2.7). 화면 상태 하나를 들고
+// "공유 새로 시작" — 살아 있는 프로세스 쪽(설계 v4.5). 화면 상태 하나를 들고
 // (`state`), 멈춘 공유 화면에서 제안 판정을 하고(`evaluate`), 사용자가 확인하면 확인 기록만 쓴다(`confirm`).
 // 이 프로세스에서는 아무것도 옮기지 않는다 — 다음 시작의 main() 단계가 다시 판정하고 옮긴다(case 51).
 //
-// 실패를 삼키지 않는다: 판독 실패는 "알 수 없음"(제안 0)이고, 확인 기록 쓰기 실패는 승인된 문구(D273 둘째)로
+// 실패를 삼키지 않는다: 판독 실패는 "알 수 없음"(제안 0)이고, 확인 기록 쓰기 실패는 승인된 문구(둘째)로
 // 보이며 error 진단을 남긴다. 원시 행·계정 값은 진단에 넣지 않는다.
 import 'dart:io';
 import 'dart:math' show Random;
@@ -34,7 +34,7 @@ import 'community_store.dart' show communityStoreFileName;
 import 'diagnostics/runtime_diagnostics.dart';
 import 'sharing_restart_state.dart';
 
-/// 카카오 연결 끊김 확인(D298).
+/// 카카오 연결 끊김 확인.
 typedef RestartUnlinkProbe = Future<RestartUnlinkCheck> Function();
 
 final class SharingRestartService {
@@ -96,7 +96,7 @@ final class SharingRestartService {
   /// 화면이 그리는 상태. null = 그릴 것 없음.
   final state = ValueNotifier<CommunityRestartState?>(null);
 
-  /// V4 설정/업로드 패널 공통 제안 상태(Neon ③ 안 A). [state]가 non-null이면 null.
+  /// V4 설정/업로드 패널 공통 제안 상태(③ 안 A). [state]가 non-null이면 null.
   final setupOffer = ValueNotifier<SharingSetupRestartOffer?>(null);
 
   /// 마지막 `evaluateForSharingSetup()`이 C4 선행 의무 잔존(`outstanding` / `unlinkNoticePending`)으로
@@ -119,7 +119,7 @@ final class SharingRestartService {
     state.value ??= startupState(o.restart);
   }
 
-  /// 시작 단계 결과 → 화면 상태(설계 §2.4 보탬 ①·②).
+  /// 시작 단계 결과 → 화면 상태(설계 보탬 ①·②).
   @visibleForTesting
   static CommunityRestartState? startupState(SharingRestartStep step) =>
       switch (step) {
@@ -235,7 +235,7 @@ final class SharingRestartService {
         return null;
       }
       if (read is! SharedHistoryCapture) return null;
-      // 1:1 상호 배타 검증 (Opus N2 + Neon ②):
+      // 1:1 상호 배타 검증 (N2 + ②):
       // - healthy는 오직 unboundFresh만 허용 (absentFamily 거부)
       // - controlFamilyLost / legacyAdoptionInProgress는 오직 absentFamily만 허용 (unboundFresh 거부)
       final isUnboundFresh =
@@ -316,7 +316,7 @@ final class SharingRestartService {
       facts = _withUnlink(facts, await _probeUnlink());
       offer = judgeRestartOffer(native, facts);
     }
-    // 총괄 결정 2: 끊김 확인이 "알 수 없음"이면 한 번 더 확인한다(그래도 모르면 그대로 제안).
+    // 끊김 확인이 "알 수 없음"이면 한 번 더 확인한다(그래도 모르면 그대로 제안).
     if (offer is RestartOffered && facts.unlink == RestartUnlinkCheck.unknown) {
       facts = _withUnlink(facts, await _probeUnlink());
       offer = judgeRestartOffer(native, facts);
@@ -331,7 +331,7 @@ final class SharingRestartService {
       case RestartNotOffered() ||
           RestartOfferUnknown() ||
           RestartNeedsUnlinkHandling():
-        // 제안하지 않는다. 끊김 처리(D290·D296)는 그 담당 흐름이 보인다.
+        // 제안하지 않는다. 끊김 처리는 그 담당 흐름이 보인다.
         _offered = null;
         if (state.value is CommunityRestartOffered ||
             state.value is CommunityRestartDeletionFirst) {
@@ -341,9 +341,9 @@ final class SharingRestartService {
   }
 
   /// 사용자가 확인 창에서 [새로 시작]을 눌렀다. 확인 기록만 쓴다(옮기는 것 0). 쓰기 실패는 "확인됨"이 아니다:
-  /// 승인된 D273 둘째 문구로 보이고(`CommunityRestartNotApplied`가 그 글을 그린다) error 진단을 남긴다.
+  /// 승인된 둘째 문구로 보이고(`CommunityRestartNotApplied`가 그 글을 그린다) error 진단을 남긴다.
   ///
-  /// 진행 중 보호(R2 수리 1회차): 쓰는 동안 다시 불리면 같은 쓰기를 기다린다(기록은 한 번만 쓴다). 끝난 뒤에는
+  /// 진행 중 보호: 쓰는 동안 다시 불리면 같은 쓰기를 기다린다(기록은 한 번만 쓴다). 끝난 뒤에는
   /// 제안이 비워져 다시 불려도 쓰지 않는다.
   Future<void> confirm() =>
       _confirming ??= _confirm().whenComplete(() => _confirming = null);

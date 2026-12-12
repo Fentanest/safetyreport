@@ -1,4 +1,4 @@
-// community-account REST 클라이언트 — 가짜 HTTP 주입, 네트워크 없음.
+// Community-account REST 클라이언트 — 가짜 HTTP 주입, 네트워크 없음.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

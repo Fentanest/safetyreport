@@ -46,7 +46,7 @@ class MainActivity : AppExitActivity() {
         }
     }
     /**
-     * 아직 Dart 가 받지 못한 알림 탭 이동 요청(SQ-B05). Dart 처리기가 없으면(notImplemented) 지우지 않고,
+     * 아직 Dart 가 받지 못한 알림 탭 이동 요청. Dart 처리기가 없으면(notImplemented) 지우지 않고,
      * Dart 가 `dartReady` 를 보내면 다시 보낸다. Dart 는 메인 화면이 붙을 때까지 요청을 보관한다.
      */
     private var pendingNav: Map<String, Any>? = null
@@ -113,8 +113,8 @@ class MainActivity : AppExitActivity() {
         configureSystemBarAppearance()
         createAppNotifChannel()
         updateAppShortcuts()
-        // 앱이 종료 상태에서 알림 탭으로 실행된 경우 처리. 최근 앱 목록 복원·프로세스 재생성은 예전 알림 탭을
-        // 다시 실행하지 않는다(2026-10-18: 엉뚱한 신고 상세가 다시 열리던 문제) — 커뮤니티 링크와 같은 규칙.
+        // 앱이 종료 상태에서 알림 탭으로 실행된 경우 처리. 최근 앱 목록 복원·프로세스 재생성은 알림 탭을
+        // 다시 실행하지 않는다 — 커뮤니티 링크와 같은 규칙.
         intent?.let {
             val fromHistory = (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
             if (savedInstanceState == null && !fromHistory) handleNavIntent(it) else dropNavExtras(it)
@@ -258,9 +258,9 @@ class MainActivity : AppExitActivity() {
                 "event_type" to eventType,
                 "payload_json" to payloadJson
             )
-            // 바로 보낸다(2026-10-18) — 예전에는 500ms 뒤에만 보내 앱 복귀 처리(변경 결과 시트·SnackBar)가 먼저 떠
-            // 누른 알림의 상세를 가렸다. Dart 처리기가 아직 없으면 notImplemented 로 돌아와 요청을 지우지 않고,
-            // dartReady 때 다시 보낸다. 500ms 뒤 한 번 더 시도하는 예전 경로도 남긴다(이미 보냈으면 아무 일 없음).
+            // 바로 보낸다 — 500ms 뒤에만 보내면 앱 복귀 처리(변경 결과 시트·SnackBar)가 먼저 떠
+            // 누른 알림의 상세를 가린다. Dart 처리기가 아직 없으면 notImplemented 로 돌아와 요청을 지우지 않고,
+            // dartReady 때 다시 보낸다. 500ms 뒤 한 번 더 시도해도 이미 보냈으면 아무 일 없음.
             deliverPendingNav()
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 deliverPendingNav()
@@ -497,7 +497,7 @@ class MainActivity : AppExitActivity() {
                 "resetSecureStorageForReauthentication" -> result.success(try {
                     SecureStorageRecovery.reset(this, call.argument<String>("namespace"))
                 } catch (_: Exception) { false })
-                // D256 escape counter in noBackup (never transfers).
+                // Escape counter in noBackup (never transfers).
                 "noteSecureStorageUnreadableStart" -> try {
                     result.success(SecureStorageRecovery.noteUnreadableStart(this))
                 } catch (e: Exception) {
@@ -506,7 +506,7 @@ class MainActivity : AppExitActivity() {
                 "clearSecureStorageUnreadableStarts" -> result.success(try {
                     SecureStorageRecovery.clearUnreadableStarts(this)
                 } catch (_: Exception) { false })
-                // D256 review P1: does the key that decrypts the store still exist (KeyStore read without an exception)?
+                // Does the key that decrypts the store still exist (KeyStore read without an exception)?
                 "secureStorageKeyMaterial" -> result.success(SecureStorageRecovery.keyMaterial(this, call.argument<String>("namespace")))
                 // Names only (no values, no plugin initialization) for the per-key undecryptable check.
                 "secureStorageKeyNames" -> try {
@@ -678,7 +678,7 @@ class MainActivity : AppExitActivity() {
                         result.success(null)
                     }
 
-                    // 앱에서 읽은 신고·중복군의 시스템 알림을 지운다(all=true 면 결과·변경 알림 전부, 2026-10-18).
+                    // 앱에서 읽은 신고·중복군의 시스템 알림을 지운다(all=true 면 결과·변경 알림 전부).
                     "cancelChangeNotifications" -> {
                         val reports = call.argument<List<String>>("report_numbers") ?: emptyList()
                         val groups = call.argument<List<String>>("group_ids") ?: emptyList()
@@ -691,7 +691,7 @@ class MainActivity : AppExitActivity() {
                         result.success(true)
                     }
 
-                    // Dart 루트 처리기가 걸렸다(SQ-B05) — 보류한 알림 탭 이동 요청을 보낸다.
+                    // Dart 루트 처리기가 걸렸다 — 보류한 알림 탭 이동 요청을 보낸다.
                     "dartReady" -> {
                         result.success(true)
                         deliverPendingNav()
@@ -764,7 +764,6 @@ class MainActivity : AppExitActivity() {
     override fun onResume() {
         super.onResume()
         updateAppShortcuts()
-        // 앱이 포그라운드로 돌아올 때 WsService 자동 시작 (설정이 완료된 경우)
         autoStartWsServiceIfConfigured()
     }
 

@@ -44,11 +44,11 @@ class SharingSetupRestartNotice extends StatelessWidget {
   );
 }
 
-/// 멈춘 공유 화면의 "공유 새로 시작" 안내 (D274-F2).
+/// 멈춘 공유 화면의 "공유 새로 시작" 안내.
 ///
-/// 판정은 하지 않는다. R2가 정한 [state]를 받아 승인된 글과 버튼만 그린다.
+/// 판정은 하지 않는다. [state]를 받아 승인된 글과 버튼만 그린다.
 /// 파일을 쓰거나 서버를 부르지 않는다. 하는 일은 그리기와 [onConfirmRestart]
-/// 부르기뿐이다. 이 위젯을 다른 화면에 끼워 넣는 일은 다른 작업자가 한다.
+/// 부르기뿐이다.
 class SharingRestartNotice extends StatelessWidget {
   const SharingRestartNotice({
     super.key,
@@ -78,8 +78,8 @@ class SharingRestartNotice extends StatelessWidget {
             child: const Text('취소'),
           ),
           TextButton(
-            // R2(검수 P3 ①): 확인 기록 쓰기를 기다린다. 쓰기 실패는 [onConfirmRestart] 쪽(SharingRestartService.confirm)이
-            // 상태(CommunityRestartConfirmFailed → 승인된 D273 둘째 문구)와 error 진단으로 보이고 던지지 않는다.
+            // 확인 기록 쓰기를 기다린다. 쓰기 실패는 [onConfirmRestart] 쪽(SharingRestartService.confirm)이
+            // 상태(CommunityRestartConfirmFailed → 둘째 문구)와 error 진단으로 보이고 던지지 않는다.
             onPressed: () async {
               Navigator.of(dialogContext).pop();
               await onConfirmRestart();

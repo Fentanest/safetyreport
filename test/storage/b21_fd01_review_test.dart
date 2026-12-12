@@ -1,7 +1,6 @@
-// Reviewer(sol) b21-c97b3db0 "재검수 fd01b2d3" test, brought in as a regression test (.team/reviews/b21-fd01b2d3-evidence/).
 // ignore_for_file: avoid_print, annotate_overrides, curly_braces_in_flow_control_structures
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-1 fix round 1 (Reviewer(sol) b21-c97b3db0): the retry range, a waiter's claim, path aliases of a
+// The retry range, a waiter's claim, path aliases of a
 // quiesced family, and the helper exit observer that outlives the engine root. Real FFI helpers and files.
 import '../support/darwin_host_storage.dart';
 import '../support/open_fd_probe.dart';

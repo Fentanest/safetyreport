@@ -1,21 +1,21 @@
-// Sol R7 대조 검수(명세 7절) 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
+// 명세 7절 대조 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
 //
-// Opus 판정 P1~P6 중 모바일 해당분을 실제 경로로 재현한다. 각 시험은 수정 전
+// 판정 항목 중 모바일 해당분을 실제 경로로 재현한다. 각 시험은 수정 전
 // 코드에서 실패한다(확인 순서: lib/ 만 stash → 이 파일 실행 → 실패 → 복원).
 //
-// P1 메타 모양: sync_meta.detail_raw_optimize 는 서버·모바일 같은 키·같은 의미
+// 메타 모양: sync_meta.detail_raw_optimize 는 서버·모바일 같은 키·같은 의미
 //   (target·cursor·done·round·holds·attempts·next_retry_at·통계 키). 서버 형식의
 //   partial 메타를 그대로 넣으면 holds 만 이어서 처리한다(같은 target 일 때).
-// P2 실패: 신고별 일시 실패는 3번째 실패에서 holds 로. 전역 장애·로그인 문제는
+// 실패: 신고별 일시 실패는 3번째 실패에서 holds 로. 전역 장애·로그인 문제는
 //   지수 백오프(밑값 60초·최대 1시간)로 쉬고 동기화 성공 직후 깨움.
-// P3 상태: holds 만 남고 한 바퀴가 끝나면 state='partial', 실행 중 작업 아님
+// 상태: holds 만 남고 한 바퀴가 끝나면 state='partial', 실행 중 작업 아님
 //   (정비 active=false, 표시줄은 '보류 N건, 다음 재시도 …' 로 조용히).
-// P4 배출: 완료·partial·outage·login_required·오류 어떤 경로로 끝나거나 쉬든
+// 배출: 완료·partial·outage·login_required·오류 어떤 경로로 끝나거나 쉬든
 //   보류한 수동·단건 넘김 큐 요청을 배출한다.
-// P5 신고번호 없는 행의 새 활동: 저장하지 않고(원본·파서 열·파일) 대기열에
+// 신고번호 없는 행의 새 활동: 저장하지 않고(원본·파서 열·파일) 대기열에
 //   넣지 않으며 '새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.' 로그 뒤
 //   처리 완료로 센다.
-// P6 저장 직전 충돌: 처리 완료로 세지 않고 시도 횟수 증가 없이 holds 로 넘긴다
+// 저장 직전 충돌: 처리 완료로 세지 않고 시도 횟수 증가 없이 holds 로 넘긴다
 //   (기존 db_optimize_section7_test.dart 7-4 충돌 시험이 holds 키로 계속 확인).
 import 'dart:io';
 
@@ -225,7 +225,7 @@ void main() {
     // 서버와 같은 키·같은 의미: pending 이 아니라 holds.
     expect(meta!.containsKey('pending'), isFalse);
     expect((meta['holds'] as List), contains(id));
-    // round 는 0에서 시작해 한 바퀴 끝날 때마다 +1 → 첫 partial 은 1.
+    // Round 는 0에서 시작해 한 바퀴 끝날 때마다 +1 → 첫 partial 은 1.
     expect(meta['round'], 1);
     // 이번 회차 시도 횟수는 다음 회차로 넘기지 않는다.
     expect(meta['attempts'] ?? {}, isEmpty);
@@ -244,7 +244,7 @@ void main() {
       ),
       isTrue,
     );
-    // 한 바퀴 끝·보류 남음 → state='partial', 실행 중 작업 아님(P3).
+    // 한 바퀴 끝·보류 남음 → state='partial', 실행 중 작업 아님.
     expect(DbOptimizeState.state, 'partial');
     expect(DbOptimize.isRunning, isFalse);
     final jobs = MaintenanceService.localJobs();
@@ -356,7 +356,7 @@ void main() {
       DateTime.utc(2026, 10, 17, 0, 0, 0),
     );
     expect(DateTime.parse(written).toUtc(), DateTime.utc(2026, 10, 17));
-    // target 세대 비교: 접두사가 달라도 같은 세대면 같다.
+    // Target 세대 비교: 접두사가 달라도 같은 세대면 같다.
     expect(DbOptimize.sameTarget('pc-parser-13', 'mobile-parser-13'), isTrue);
     expect(DbOptimize.sameTarget('mobile-parser-1', 'mobile-parser-13'), isFalse);
   });

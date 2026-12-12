@@ -1,4 +1,4 @@
-// D131: a rejected or interrupted connection cannot become the personal DB owner.
+// a rejected or interrupted connection cannot become the personal DB owner.
 import 'dart:async';
 import 'dart:io';
 

@@ -9,8 +9,8 @@
 ///   커뮤니티 payload([observation_rules.dart] `_fineEstimateField`), 신고 목록/상세 화면, 엑셀·CSV 내보내기가
 ///   모두 같은 함수를 호출한다 — 대상 판정 로직을 호출부마다 다시 만들지 않는다(row-estimate, 2026-10-12).
 
-/// - 번호판 입력은 plate_normalize.normalizePlate 로 먼저 정규화한다(세 레포 공통 규칙, 2026-10-12
-///   사용자·Opus 결정). 이 전처리는 "같은 번호판을 가리키는 입력을 더 많이 알아보게" 할 뿐 차종 판정표
+/// - 번호판 입력은 plate_normalize.normalizePlate 로 먼저 정규화한다(세 레포 공통 규칙).
+///   이 전처리는 "같은 번호판을 가리키는 입력을 더 많이 알아보게" 할 뿐 차종 판정표
 ///   (숫자 구간·사업용 기호)는 그대로이므로 ruleVersion 을 올리지 않는다 — 기존 fine_estimate_vectors.json
 ///   의 깨끗한 번호판 60건은 전부 같은 결과를 낸다(test/services/fine_estimate_test.dart 로 확인).
 library;
@@ -168,11 +168,11 @@ int? _occurHour(dynamic occurTime) {
 /// 진짜 '소분류 없음'(메뉴만 있고 세부가 없음)일 때만 true.
 ///
 /// 소분류 코드(SSNPC_TYPE)가 있으면(모르는 코드라도) 소분류가 있는데 못 알아본 것이므로 false —
-/// EP-99 처럼 코드표에 없는 코드는 밤샘주차가 아니라 일반 주정차로 떨어져야 한다(Astra 검토 항목 7).
-/// 대분류(SSNPC_CD)만 있고 소분류가 비면 소분류 없음이다(Astra 재검수 검토 항목 6). 그때는 entry_value 의
+/// EP-99 처럼 코드표에 없는 코드는 밤샘주차가 아니라 일반 주정차로 떨어져야 한다.
+/// 대분류(SSNPC_CD)만 있고 소분류가 비면 소분류 없음이다. 그때는 entry_value 의
 /// '메뉴-소분류'에서 '-' 뒤가 비어 있는지로 판단한다.
 bool _noSubcategoryInfo(report_category.Resolved resolved, dynamic entryValue) {
-  // 소분류 코드가 있으면(모르는 코드라도) 못 알아본 소분류 — 대분류만 있으면 소분류 없음(Astra 재검수 검토 항목 6).
+  // 소분류 코드가 있으면(모르는 코드라도) 못 알아본 소분류 — 대분류만 있으면 소분류 없음.
   if (resolved.ssnpcType != null) return false;
   // 대분류가 IP(소화전·교차로 등 지정 구역)면 '기타 불법주정차'가 아니다 — 밤샘주차는 EP(일반)만(최종 감사 #3).
   if (resolved.ssnpcCd != null && resolved.ssnpcCd != 'EP') return false;

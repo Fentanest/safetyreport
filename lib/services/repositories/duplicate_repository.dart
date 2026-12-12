@@ -36,7 +36,7 @@ class _StandaloneDuplicateRepository implements DuplicateRepository {
   @override
   Future<List<DuplicateGroup>> getGroups({String? status, int page = 0}) async {
     final db = await LocalDbService.db;
-    // 화면을 열 때마다 전체 재생성하지 않는다(M-18). 그룹은 동기화·가져오기·복원 뒤에 다시 계산된다.
+    // 화면을 열 때마다 전체 재생성하지 않는다. 그룹은 동기화·가져오기·복원 뒤에 다시 계산된다.
     // 아직 한 번도 계산하지 않은 DB(그룹 표가 비었을 때)만 여기서 계산한다.
     final existing =
         Sqflite.firstIntValue(

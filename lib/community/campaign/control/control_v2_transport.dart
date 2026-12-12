@@ -61,12 +61,12 @@ final class ControlV2NativeError implements Exception {
   String toString() => 'ControlV2NativeError($code, accepted=$accepted)';
 }
 
-/// D240 ticket purpose. [unknown] is the contract's absent value, never a
+/// Ticket purpose. [unknown] is the contract's absent value, never a
 /// bootstrap default; only [ControlV2Transport.bootstrapIntent] labels a ticket.
 /// The label narrows what the ticket may stage; it proves no I/O ended.
 enum ControlIntentPurpose { unknown, bootstrap }
 
-/// Wake only (ENGINE-ORPHAN 4.1): retry the original preparation once. Carries
+/// Wake only: retry the original preparation once. Carries
 /// no capability, grant, reservation or proof, and says nothing about status.
 final class BootstrapAvailability {
   const BootstrapAvailability._(this.waiterId, this.generation);
@@ -514,10 +514,10 @@ final class ControlV2Transport {
     }
   }
 
-  /// ENGINE-ORPHAN 4.1 wake-only lifecycle call: ONE delivery attempt for the
+  /// Wake-only lifecycle call: ONE delivery attempt for the
   /// gateway's logical waiter [waiterId]/[generation]. Deferred natively, so no
   /// time limit here and no retry: attempt expiry/re-observation of the SAME
-  /// IDs belongs to the gateway. It is outside counted owner work (W1): a
+  /// IDs belongs to the gateway. It is outside counted owner work: a
   /// pending wait never holds owned disposal. It does not read or update the
   /// status identity, and its reply authorizes nothing.
   Future<BootstrapAvailability> awaitBootstrapAvailability({
@@ -538,9 +538,9 @@ final class ControlV2Transport {
     return BootstrapAvailability._(waiterId, generation);
   }
 
-  /// `recoverControl` observe (CREATION-SCOPE §5): the native recovery state and its immutable original
+  /// `recoverControl` observe: the native recovery state and its immutable original
   /// `nativeIntake` snapshot (the 4 native intake read keys, or null while no original inspection is ready).
-  /// Read-only: it authorizes nothing and never approves a candidate. The D228-family adoption judgment reads
+  /// Read-only: it authorizes nothing and never approves a candidate. The -family adoption judgment reads
   /// the native intake only from this original observation, never from a caller bool.
   Future<ControlRecoveryReply> observeRecovery() async {
     if (_completionSealed || (_admissionSealed && _identity == null)) {
@@ -593,7 +593,7 @@ final class ControlV2Transport {
     return reply;
   }
 
-  /// One native approval step of a recorded legacy adoption (CREATION-SCOPE §5, D265), answering [latest].
+  /// One native approval step of a recorded legacy adoption, answering [latest].
   /// Native verifies the evidence and refuses with a typed ControlV2NativeError; the reply is an observation
   /// only (recovered/approved is not consent or a send permission).
   Future<ControlRecoveryReply> resolveLegacyRecovery(
@@ -612,7 +612,7 @@ final class ControlV2Transport {
     return ControlRecoveryReply.fromWire(reply);
   }
 
-  /// One source notice of a verified control-only cold recovery (D221 §1.2), answering [latest]. Native checks
+  /// One source notice of a verified control-only cold recovery, answering [latest]. Native checks
   /// binding, continuity↔program, archive and candidate and refuses with a typed ControlV2NativeError; the
   /// reply is an observation only (recovered/approved is not consent or a send permission).
   Future<ControlRecoveryReply> resolveControlRecovery(
@@ -632,7 +632,7 @@ final class ControlV2Transport {
   }
 
   /// Read-only native inspection of the EXISTING checked sequence and key identity for [scopeHash] while the
-  /// control-only recovery [latest] waits for its source (D221 §1.3). Never increments or creates a key; an
+  /// control-only recovery [latest] waits for its source. Never increments or creates a key; an
   /// absent sequence is a typed [MissingRecoverySequence], never 0.
   Future<ControlRecoverySequenceReply> inspectSequence({
     required ControlRecoveryReply latest,
@@ -939,7 +939,7 @@ final class ControlV2Transport {
         'intentNonce': intent.nonce,
         'consumerOwner': intent.consumerOwner,
         'lane': intent.lane,
-        // Absent = UNKNOWN. Never retried without the field (D240).
+        // Absent = UNKNOWN. Never retried without the field.
         if (intent.purpose == ControlIntentPurpose.bootstrap)
           'purpose': 'bootstrap',
       });

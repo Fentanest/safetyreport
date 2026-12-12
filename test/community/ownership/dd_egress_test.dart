@@ -111,9 +111,9 @@ void main() {
       if(req.url.path.endsWith('/community-account/status'))return http.Response(jsonEncode({'account_upload':c.allowedCtl('9')}),200);
       raw++;return http.Response('{}',200);
     }),token:({rejected})async=>'synthetic',current:()async=>true,sendBudget:budget)..ownershipGate=gate;
-    // the status read of checkOwnership consumed one control attempt
+    // The status read of checkOwnership consumed one control attempt
     final slow=api.post('community-ingest-v3',signed.body,compressed:true);
-    // exclusion commits before the fenced final commit of the envelope
+    // Exclusion commits before the fenced final commit of the envelope
     expect(await gate.acceptSnapshot(OwnershipSnapshot('2',c.allowedCtl('10'),[OwnershipExclusion.parse(c.exJson(c.e1,v3SourceKey('r')))],const [])),isTrue);
     try{await slow;}on V3Failure{}
     expect(raw,0);

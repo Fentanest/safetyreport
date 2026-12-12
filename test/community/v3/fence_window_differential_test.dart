@@ -1,4 +1,4 @@
-// Upload cost fix S1 (D310): the same-instant fence windows must decide exactly
+// The same-instant fence windows must decide exactly
 // like direct reads. Each random state is run twice — windows off (every fence
 // read goes to the DB, the behaviour before S1) and windows on — and the whole
 // atomic() (= one withAuthWrite: start check, before, action, after, end check)
@@ -470,7 +470,7 @@ void main() {
       final rows = await FenceFacts.rows(db, 'meta:k', read);
       expect(() => (rows.single as Map)['value'] = 'x', throwsUnsupportedError);
       later = () => FenceFacts.rows(db, 'meta:k', read);
-      // inner window: its own memory
+      // Inner window: its own memory
       await FenceFacts.window(db, () async {
         await FenceFacts.rows(db, 'meta:k', read);
       });

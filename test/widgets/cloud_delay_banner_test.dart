@@ -131,7 +131,6 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(seconds: 15));
-      // 옛 코드는 숨겨진 상태에서도 5초마다 community.db 를 읽었다.
       expect(gate.pendingCalls, 0);
       await tester.pumpWidget(const SizedBox.shrink());
       gate.dispose();

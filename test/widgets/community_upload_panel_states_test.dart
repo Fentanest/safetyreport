@@ -115,7 +115,6 @@ void main() {
         );
         await tester.pump();
         expect(calls, 1);
-        // 옛 코드는 SizedBox.shrink만 그려 카드가 통째로 없었다.
         expect(find.text('공유 상태'), findsOneWidget);
         expect(find.text('공유 상태를 확인하고 있어요'), findsNWidgets(2));
         expect(find.bySemanticsLabel('공유 상태'), findsWidgets);
@@ -196,7 +195,6 @@ void main() {
         await tester.pump();
         RawBackfillRuntime.changed.value++;
         await tester.pump();
-        // 옛 코드는 겹쳐 조회가 늘어났다.
         expect(calls, 1);
         gate.complete(const CommunityPanelData(clientMode: false));
         await tester.pumpAndSettle();
@@ -309,7 +307,6 @@ void main() {
       await tester.pump();
       CommunityUploadController.instance.stop();
       await tester.pump();
-      // 옛 코드는 숨김 중에도 1초 뒤 조회를 시작했다.
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       expect(calls, 0);
@@ -515,7 +512,6 @@ void main() {
       expect(find.text('신고를 보내고 있어요'), findsNothing);
       await _expand(tester);
       expect(find.textContaining('다시 보내는 때:'), findsOneWidget);
-      // 옛 코드는 보낼 신고가 있으면 10초마다 다시 읽었다.
       await tester.pump(const Duration(seconds: 10));
       await tester.pumpAndSettle();
       expect(calls, 1);
@@ -565,7 +561,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, 1);
       expect(find.text('다른 휴대폰에서 공유 중이라 멈췄어요'), findsOneWidget);
-      // 옛 코드는 멈춘 상태에서도 10초마다 다시 읽었다.
       await tester.pump(const Duration(seconds: 30));
       await tester.pumpAndSettle();
       expect(calls, 1);

@@ -1,4 +1,4 @@
-// 검수 7회차 P2: 실제 게이트의 writerConnectionBlockCode를 값으로 지킨다(가짜 게이트의 override가
+// 실제 게이트의 writerConnectionBlockCode를 값으로 지킨다(가짜 게이트의 override가
 // 실제 판정을 가리지 않게). 실제 확인(_refresh → 쓰기 연결)으로 세 경우를 만든다:
 // - 실패 없음 → null
 // - 비일시 실패(공식 계정 없음: official_account_required) → 그 code

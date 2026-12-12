@@ -1,6 +1,6 @@
 // 일회용 가져오기·복원 티켓의 계약 시험.
 //
-// 실제 `DirectKakaoOwner.verifyForImport`(가짜 backend)와 실제 issuer·
+// 실제 `DirectKakaoOwner.verifyForImport`(가짜 backend)와 실제 issuer
 // 실제 파일로만 검증한다. 가짜 티켓·저장 번호만으로는 진입할 수 없다.
 // 206·서버·정부 서버를 쓰지 않는다.
 import 'dart:io';

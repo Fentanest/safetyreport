@@ -211,7 +211,7 @@ class CloudAvailability extends ChangeNotifier {
     return complete(pass, request, () => client.send(request));
   }
 
-  /// D95 §3.2: the asynchronous PRE-send part (cooldown + probe lease). The
+  /// The asynchronous PRE-send part (cooldown + probe lease). The
   /// egress calls this in `prepareAttempt`; nothing here runs after the final
   /// raw submission.
   Future<CloudPass> admit(
@@ -482,7 +482,7 @@ class CloudPass {
   final String owner;
 }
 
-/// TEST-ONLY wrapper (D100): production code reaches the network through
+/// TEST-ONLY wrapper: production code reaches the network through
 /// `OwnershipEgress` (see `egress_http.dart`); nothing in `lib/` constructs it.
 @visibleForTesting
 class CloudHttpClient extends http.BaseClient {

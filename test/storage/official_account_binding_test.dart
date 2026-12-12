@@ -77,9 +77,9 @@ void main() {
       '신고번호': 'SPP-A1',
       'category': 'traffic',
     });
-    // D213: assessment는 활성 context의 binding 완결성을 검사한다. 부분 활성
+    // assessment는 활성 context의 binding 완결성을 검사한다. 부분 활성
     // context는 inconsistent로 닫히므로(맞는 동작), 시험은 완결된 값을 준다.
-    // binding 판정 대상인 dataset_key 의미는 그대로다.
+    // Binding 판정 대상인 dataset_key 의미는 그대로다.
     await store.setContext({
       'contributor_fingerprint': 'binding-fixture-fp',
       'connection_id': 'binding-fixture-conn',
@@ -255,7 +255,7 @@ void main() {
       final provider = ReportProvider();
       await provider.init();
       addTearDown(provider.dispose);
-      // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+      // FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
       // 거절된다. 자료·데이터셋은 그대로 보존된다. 통합 때 되돌린다.
       await expectLater(
         provider.prepareStandaloneAccount(' ACCOUNT-A '),
@@ -364,7 +364,7 @@ void main() {
       expect(provider.standaloneUsername, 'account-a');
       expect(await ids(), ['a-1']);
       expect(await store.localDatasetId(), dataset);
-      // D213: 확인 뒤 실제 변경은 FLOW 배선이 통합 때 reader를 넘겨야 간다.
+      // 확인 뒤 실제 변경은 FLOW 배선이 통합 때 reader를 넘겨야 간다.
       // 지금은 fail-closed로 거절되고 자료·데이터셋·context가 보존된다.
       await expectLater(
         provider.setStandaloneConfig(
@@ -390,7 +390,7 @@ void main() {
         };
       await provider.init();
       addTearDown(provider.dispose);
-      // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+      // FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
       // 거절된다. 가져온 자료·기존 fence는 그대로 보존된다. 통합 때 되돌린다.
       await expectLater(
         provider.prepareStandaloneAccount(
@@ -456,7 +456,7 @@ void main() {
       await gate.refreshNow();
       expect(gate.canEnter, isTrue);
       final previousDataset = await store.localDatasetId();
-      // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+      // FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
       // 거절된다. 자료·데이터셋·context는 그대로 보존된다. 통합 때 되돌린다.
       await expectLater(
         provider.setStandaloneConfig(
@@ -475,7 +475,7 @@ void main() {
   );
 
   test('backup is complete before wipe in revocation mode', () async {
-    // D213: revocation 경로에서는 release를 부르지 않는다. 백업 완전성은
+    // Revocation 경로에서는 release를 부르지 않는다. 백업 완전성은
     // prepare 뒤 phase의 백업 파일을 직접 검사한다.
     await LocalDbService.setWatchlistNumbers({'SPP-A1'});
     // 준비 완료 시점(삭제 전)에 내부 복구 사본 내용을 검사한다. 완료 뒤에는 사본이 지워진다.
@@ -552,7 +552,7 @@ void main() {
   test(
     'throwing release is never invoked; change completes and retry is idempotent',
     () async {
-      // D213: revocation 경로에서는 release를 부르지 않으므로 실패하는 release를
+      // Revocation 경로에서는 release를 부르지 않으므로 실패하는 release를
       // 넘겨도 끝까지 간다. 불확실성 중단은 fence-ack 시험(guard_test)이 맡는다.
       await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
         targetUsername: 'account-b',
@@ -672,7 +672,7 @@ void main() {
       expect(applied.status, PendingDbImportStatus.applied);
       expect(await PendingDbImportAction.read(), isNull);
       expect(await ids(), ['a-1']);
-      // D213: 설정 활성화의 계정 변경은 FLOW 배선이 통합 때 reader를 넘겨야 간다.
+      // 설정 활성화의 계정 변경은 FLOW 배선이 통합 때 reader를 넘겨야 간다.
       await expectLater(
         provider.setStandaloneConfig(
           'account-a',
@@ -702,7 +702,7 @@ void main() {
     },
   );
 
-  // P2-2: 가져오기·복원 주인 판정은 직접 확인(티켓) 번호로만 한다. 206 세션
+  // 가져오기·복원 주인 판정은 직접 확인(티켓) 번호로만 한다. 206 세션
   // 번호는 근거가 아니다. currentKakaoId 스텁 없이 제품 기본값으로 검증한다.
   // (스텁으로 가리면 불일치를 못 잡던 기존 시험의 빈틈.)
   Future<void> setConflictingSession(String kakaoId) async {

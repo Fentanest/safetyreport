@@ -12,7 +12,7 @@ import 'creation_scope_record.dart';
 import 'installation_identity_port.dart';
 
 /// OWNER implementation of [CreationIdentityReader]: strict read of the
-/// CURRENT no-backup creation record + SQL receipt v2 (optlink-4.9).
+/// CURRENT no-backup creation record + SQL receipt v2.
 /// Never allocates, repairs, quarantines or defaults.
 /// - record 없음 → Absent (legacy 판정과 섞지 않는다: Absent는 record 부재
 ///   사실만 말한다).
@@ -97,7 +97,7 @@ final class FileCreationIdentityReader implements CreationIdentityReader {
       return const CreationIdentityMalformed('creation_malformed');
     }
     // SQL receipt v2 cross-check (same genesis binding). 영수증 문제는
-    // 값으로 돌려준다 — 던지지 않는다(P1).
+    // 값으로 돌려준다 — 던지지 않는다.
     final CommunityCreationReceipt? receipt;
     try {
       receipt = await _readReceiptV2(canonical);

@@ -76,7 +76,7 @@ IconData fileIconForName(String name) {
   }
 }
 
-/// Standalone 파일 목록의 항목 1개. 목록을 읽을 때 한 번만 stat 한다(SQ-P11).
+/// Standalone 파일 목록의 항목 1개. 목록을 읽을 때 한 번만 stat 한다.
 @immutable
 class LocalFileEntry {
   final String path;
@@ -137,7 +137,6 @@ class LocalFileSource {
         LocalFileEntry(
           path: entity.path,
           name: entity.path.split('/').last,
-          // 예전: entity is Directory || FileSystemEntity.isDirectorySync(path) — stat 도 링크를 따라간다.
           isDirectory:
               entity is Directory ||
               stat.type == FileSystemEntityType.directory,
@@ -153,7 +152,7 @@ class LocalFileSource {
 int _compareNamesDescending(String a, String b) =>
     b.toLowerCase().compareTo(a.toLowerCase());
 
-/// 폴더 먼저, 그 안에서는 이름(대소문자 무시) 내림차순 — 예전 정렬과 같다.
+/// 폴더 먼저, 그 안에서는 이름(대소문자 무시) 내림차순.
 @visibleForTesting
 int compareLocalFileEntries(LocalFileEntry a, LocalFileEntry b) {
   if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
@@ -253,7 +252,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   }
 
   /// 탭 전환 시 ReportProvider.bumpFilesRefresh() 로 nonce 변경되면 재로드.
-  /// Provider 의 다른 알림으로는 다시 그리지 않도록 이 값만 구독한다(SQ-P11).
+  /// Provider 의 다른 알림으로는 다시 그리지 않도록 이 값만 구독한다.
   void _watchRefreshNonce(BuildContext context) {
     final nonce = context.select<ReportProvider, int>(
       (p) => p.filesRefreshNonce,
@@ -326,7 +325,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     if (_exporting) return;
     final p = context.read<ReportProvider>();
 
-    // 화면을 떠나도 예전처럼 내보내기는 끝까지 진행해 파일을 저장한다(결과 안내만 생략).
+    // 화면을 떠나도 내보내기는 끝까지 진행해 파일을 저장한다(결과 안내만 생략).
     final cancel = ExcelExportCancelToken();
     setState(() {
       _exportCancel = cancel;
@@ -742,7 +741,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                     Icons.delete_outline,
                     color: Theme.of(context).colorScheme.error,
                   ),
-                  // 파괴적 동작: 스크린리더 이름을 분명히(SQ-U20).
+                  // 파괴적 동작: 스크린리더 이름을 분명히.
                   tooltip: '파일 삭제',
                   onPressed: () => _deleteLocalFile(entity),
                 ),

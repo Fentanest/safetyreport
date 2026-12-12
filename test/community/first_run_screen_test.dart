@@ -4,10 +4,10 @@
 // (officialAccountId·appMode를 main.dart와 같이 ReportProvider에서 읽음)로
 // 화면을 고른다. 개인 접근 판정(checkPersonalAccess)은 실제 로컬 DB·저장소를 읽는다.
 //
-// ① 새로 설치한 사람, ② 2.7.5를 로그인 없이 쓰다 올라온 사람은 처음 로그인하는
+// 새로 설치한 사람, ② 2.7.5를 로그인 없이 쓰다 올라온 사람은 처음 로그인하는
 //    사람이다 → 평소의 첫 로그인 화면(Demo 보기 있음, 뒤로 가기 막지 않음,
 //    "다시 로그인" 안내 없음).
-// ③ 예전에 로그인했다가 공식 세션이 사라진 사람만 계정 복구 화면과
+// 예전에 로그인했다가 공식 세션이 사라진 사람만 계정 복구 화면과
 //    "안전신문고에 다시 로그인해 주세요." 안내를 본다.
 import 'dart:async';
 import 'dart:convert';
@@ -649,7 +649,7 @@ void main() {
           }
           if (phase != SharingStartupPhase.ready) {
             expect(find.byType(StartupLoadingScreen), findsOneWidget);
-            // The foreground assembly owns the open after successful F6.
+            // The foreground assembly owns the open after successful.
             probe.transferComplete = true;
             store = await openPreparedStore();
             SharingScope.install(SharingStatusService());

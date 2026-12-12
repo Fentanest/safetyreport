@@ -64,7 +64,7 @@ class _RatingDialogState extends State<RatingDialog> {
     final available = media.size.height - inset;
     final compact =
         widget.causeSupported && media.size.width >= 600 && available < 260;
-    // L-7: 세로 화면에서 키보드가 열려 남은 높이가 작으면 설명 문구(안내·건수·도움말)를 접고
+    // 세로 화면에서 키보드가 열려 남은 높이가 작으면 설명 문구(안내·건수·도움말)를 접고
     // 입력칸을 3줄 이상 + 글자 수와 함께 보이게 한다. 키보드를 닫으면 원래 배치로 돌아온다.
     final keyboardCompact =
         widget.causeSupported &&
@@ -180,7 +180,7 @@ class _RatingDialogState extends State<RatingDialog> {
               final score = index + 1;
               return ChoiceChip(
                 selected: _score == score,
-                // 선택은 채움색으로 보인다. 체크 표시가 별 아이콘을 덮던 문제(L-7).
+                // 선택은 채움색으로 보인다. 체크 표시가 별 아이콘을 덮던 문제.
                 showCheckmark: false,
                 label: Text('$score점'),
                 avatar: Icon(

@@ -1,4 +1,3 @@
-// Reviewer(sol) b23-0dcb5821 "재검수 c781de7c" test, brought in as a regression test (.team/reviews/b23-c781de7c-evidence/recovery_completion_review_test.dart).
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, unused_import, duplicate_import, unnecessary_import
 // Reviewer: exact native-bridge path with asynchronous release acknowledgement. No product edits.
 import 'dart:async';

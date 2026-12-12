@@ -274,7 +274,7 @@ void main() {
     );
   }
 
-  // D221 (review P3-2): the control-only recovery stops keep their own names. A recovery still legitimately
+  // The control-only recovery stops keep their own names. A recovery still legitimately
   // waiting is an expected delay (observed); a refused/unverifiable original is an error once per start.
   test(
     'control_recovery_waiting is an expected installation wait under its own name',

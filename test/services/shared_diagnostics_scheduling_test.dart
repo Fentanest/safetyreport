@@ -89,7 +89,7 @@ void main() {
     () async {
       await bind();
       await WorkLog.wake();
-      // D204: no reservation and no 206 request. Older versions reserved the sharing status check at every app
+      // no reservation and no 206 request. Older versions reserved the sharing status check at every app
       // start, so the known-inactive judgment cancels it by name once in this process (a local cancel only).
       expect(registrations(), isEmpty);
       expect(
@@ -115,7 +115,7 @@ void main() {
       final periodic = all
           .where((m) => m['unique'] == 'community-diagnostics-periodic-v1')
           .single;
-      // D204: the sharing status check is reserved only here, after the sharing judgment says active.
+      // The sharing status check is reserved only here, after the sharing judgment says active.
       final status = all.where((m) => m['unique'] == communityStatusTaskName).single;
       expect(status['frequency_ms'], const Duration(minutes: 15).inMilliseconds);
       expect(all.where((m) => m['frequency_ms'] != null), hasLength(2));

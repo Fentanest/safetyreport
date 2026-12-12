@@ -426,7 +426,7 @@ void main() {
           );
           await Future<void>.delayed(Duration.zero);
           await RuntimeDiagnostics.scope(() async {
-            // nested without a caller: keeps the outer caller and run, sets only the trigger
+            // Nested without a caller: keeps the outer caller and run, sets only the trigger
             RuntimeDiagnostics.emit(
               RuntimeDiagEvent.unit,
               RuntimeDiagStage.ended,

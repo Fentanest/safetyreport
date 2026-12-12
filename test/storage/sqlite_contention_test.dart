@@ -172,7 +172,7 @@ void main() {
       );
       // This path holds the source write lock while creating its full backup.
       // Existing v16/v17 integrity tests cover the schema/value conversion;
-      // here a synthetic 50k-row database exercises the long critical section.
+      // Here a synthetic 50k-row database exercises the long critical section.
       await db.setVersion(LocalDbService.inPlaceFrom);
       final path = db.path;
       await LocalDbService.closeDb();
@@ -232,7 +232,7 @@ Future<void> _race(
       if (holderWrites) {
         await tx.update('data', {'value': 'holder'}, where: 'id=1');
       } else {
-        // sqflite uses BEGIN IMMEDIATE/EXCLUSIVE even for read-only callbacks,
+        // Sqflite uses BEGIN IMMEDIATE/EXCLUSIVE even for read-only callbacks,
         // just as computeSummary does, so this holds the writer reservation.
         await tx.query('data');
       }

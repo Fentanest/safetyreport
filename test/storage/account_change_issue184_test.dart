@@ -2,11 +2,11 @@
 // - 실제 ControllerSessionTransitions.apply(login/logout, explicitRecovery: true)
 // - 실제 CommunityGate.evaluate() / deactivateContext
 // - 실제 transitions.officialScope 중단(AccountChangeGuard.afterFenceForTest)
-// - 실제 CommunityWiring.sharedScopeReaderFor + LocalDbService.readLocalSharedEvidence (Opus C4)
-// - Opus C1 (닫힌 사유 목록 없음 + state='inactive' + 10개 계약 열 완전 일치)
-// - Opus C3(a) / C5-5 (자기 officialScope transitioning 안전 종결 + authorityFromRows/recoverAtStartup/judgeRestartOffer)
+// - 실제 CommunityWiring.sharedScopeReaderFor + LocalDbService.readLocalSharedEvidence
+// - 닫힌 사유 목록 없음 + state='inactive' + 10개 계약 열 완전 일치)
+// - 자기 officialScope transitioning 안전 종결 + authorityFromRows/recoverAtStartup/judgeRestartOffer)
 // - §2.3 + §6 Option B (206↔로컬, 로컬→206 승격, 서로 다른 두 206 userId X→Y에서 X 귀속 보존·Y 오귀속 차단)
-// - Neon 조건 1/3/4 (4개 사전 검사, target_descriptor 원형 일치, adopt_fence 재평가, completed 범위 축소, R ack 유실 승격)
+// - 4개 사전 검사, target_descriptor 원형 일치, adopt_fence 재평가, completed 범위 축소, R ack 유실 승격)
 import 'dart:convert';
 import 'dart:io';
 
@@ -562,7 +562,7 @@ void main() {
           'auth_identity_transition',
         );
         // Real gate evaluate runs with pending disposition (returns verification_required;
-        // context stays inactive with auth_identity_transition or gate:verification_required).
+        // Context stays inactive with auth_identity_transition or gate:verification_required).
         final gateState = await h.runRealGateEvaluate();
         expect(gateState, 'verification_required');
         expect(
@@ -875,7 +875,7 @@ void main() {
             expect(h.releaseCalls, 0);
             expect(h.remoteResetCalls, 0);
 
-            // Verify CAS row shape and Opus C5-5 consumers.
+            // Verify CAS row shape and its consumers.
             final rows = await h.store.db.query('auth_authority');
             final afterAuth = AuthCommitFence.authorityFromRows(
               tablePresent: true,
@@ -1900,7 +1900,7 @@ void main() {
           ),
         );
 
-        // (c) Non-canonical / tampered target_descriptor (Neon condition 3)
+        // (c) Non-canonical / tampered target_descriptor
         await h.store.db.update(
           'auth_authority',
           {

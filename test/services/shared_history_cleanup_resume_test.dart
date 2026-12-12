@@ -1145,7 +1145,7 @@ void main() {
     expect(opens, 0);
   });
 
-  // Issue #56 / D509 §5-1 ②: first cleanup fails in-process -> re-consent
+  // Issue #56: first cleanup fails in-process -> re-consent
   // without restart -> second local revoke completes cleanly without inheriting
   // the stale transition count from the superseded cleanup slot.
   const otherGrant = '22222222-2222-4222-8222-222222222222';
@@ -1250,7 +1250,7 @@ void main() {
     },
   );
 
-  // Opus plan review item 9: acceptedExplicitly alone (without a server-confirmed
+  // acceptedExplicitly alone (without a server-confirmed
   // transition row) followed by a second local revoke remains fail-closed
   // (resetWasSupersededByConsent returns false -> V4 stays outstanding).
   test(

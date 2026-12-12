@@ -1,4 +1,4 @@
-// D309: 삭제 대기 안내와 "삭제 요청 다시 보내기" 화면. 승인 문구를 글자 그대로 단언한다.
+// 삭제 대기 안내와 "삭제 요청 다시 보내기" 화면. 승인 문구를 글자 그대로 단언한다.
 // 표시는 메모리 가짜 hook(같은 requestDeletion 순서)으로 둔다 — 실제 표시·순서는
 // test/community/deletion_retry_test.dart 가 실제 community.db 로 본다.
 import 'dart:async';

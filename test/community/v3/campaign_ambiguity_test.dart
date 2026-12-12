@@ -1,6 +1,6 @@
-// Original I10e selection belongs to the retired campaign product. Retained:
+// Original selection belongs to the retired campaign product. Retained
 // ambiguous old bodies never POST/adopt/ACK; normal work progresses, and all
-// historical body/receipt bytes survive. Original source is in .reference/.
+// historical body/receipt bytes survive. Original source is in.reference/.
 import 'package:flutter_test/flutter_test.dart';
 import 'retired_campaign_fixture.dart';
 

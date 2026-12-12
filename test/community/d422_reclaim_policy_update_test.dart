@@ -133,7 +133,7 @@ final class _FixtureAuthService extends CommunityAuthService {
   }
 }
 
-/// Pure-Dart fixture reproducing a completed D422 (`keep_current_connection`)
+/// Pure-Dart fixture reproducing a completed (`keep_current_connection`)
 /// installation with real SQLite databases, sealed MAC, CreationScopeRecord
 /// slot, AuthCommitFence stable row, and programmable server status/takeover.
 final class _D422PolicyFixture {
@@ -151,7 +151,7 @@ final class _D422PolicyFixture {
   final storage = D422FixtureStorage();
   final requests = <String>[];
 
-  /// Fingerprint sealed into the completed D422 record and its old context.
+  /// Fingerprint sealed into the completed record and its old context.
   /// Tests that must isolate the record-vs-session fingerprint guard set this
   /// apart from the live session fingerprint.
   String recordFingerprint = _fp;
@@ -752,7 +752,7 @@ final class _D422PolicyFixture {
       await DatabaseFiles.identity(File(canonicalShared)),
     );
     expect(updatedFilesDigest, filesDigest);
-    // Sanity-check all completed D422 invariants in fixture setup.
+    // Sanity-check all completed invariants in fixture setup.
     final phase = await ReconfirmationProgress.read(
       record,
       canonicalShared,
@@ -851,7 +851,7 @@ const _foldOldConnection = 'f3955c45-1f9e-4a4b-8f1c-3f0b8c6a1d22';
 const _s20LiveConnection = '295515ba-3c4e-4f0b-9f8e-6f6c2f7a1b11';
 const _s20OldConnection = 'd0d50ea7-6b8f-4c2d-b3a1-2f4e5d6c7b22';
 
-/// Normal phone (no D422 [ReconfirmationRecord]). The live context, stored
+/// Normal phone. The live context, stored
 /// connection and capture origin are independent so a test can leave the origin
 /// one writer behind a successful live status.
 final class _OrdinaryWriterFixture {
@@ -1501,7 +1501,7 @@ void main() {
           final gate = fx.makeGate();
           addTearDown(gate.dispose);
 
-          // Startup must keep D422 0-HTTP invariant while exposing writerSuperseded.
+          // Startup must keep 0-HTTP invariant while exposing writerSuperseded.
           final reqBefore = fx.requests.length;
           await gate.refreshNow();
           expect(fx.requests.length, reqBefore);
@@ -2245,7 +2245,7 @@ void main() {
           final gate = fx.makeGate();
           addTearDown(gate.dispose);
 
-          // Startup keeps 0-HTTP D422 hold and surfaces consent_required (not writerSuperseded).
+          // Startup keeps 0-HTTP hold and surfaces consent_required (not writerSuperseded).
           final reqBefore = fx.requests.length;
           final initial = await gate.refreshNow();
           expect(fx.requests.length, reqBefore);
@@ -2314,7 +2314,7 @@ void main() {
           final gate = fx.makeGate();
           addTearDown(gate.dispose);
 
-          // Startup remains 0 HTTP (D422 invariant).
+          // Startup remains 0 HTTP.
           final reqBefore = fx.requests.length;
           await gate.refreshNow();
           expect(fx.requests.length, reqBefore);
@@ -2569,7 +2569,7 @@ void main() {
           );
           addTearDown(fx.tearDown);
 
-          // The device completed D422 before the policy changed, was superseded,
+          // The device completed before the policy changed, was superseded,
           // and the account has a recorded withdrawal for the grant the server
           // now offers. Local renewal must not bypass that withdrawal.
           final history = ConsentHistory(fx.store);
@@ -2693,7 +2693,7 @@ void main() {
           );
           expect(await gate.prepareRetainedWriterRecovery(), isFalse);
 
-          // 4. Uncompleted D422 authority row is strictly rejected.
+          // 4. Uncompleted authority row is strictly rejected.
           await fx.store.db.update('context', {
             'inactive_reason': 'gate:consent_required',
           });
@@ -2875,7 +2875,7 @@ void main() {
           await initPrefs.setString(accessRevisionKey, '1');
 
           // v3 device marker: legacy rows for this dataset are sealed, so the
-          // legacy uploader never touches them (P2-A). The maintenance judgement
+          // legacy uploader never touches them. The maintenance judgement
           // must still explain them.
           await fx.store.setMeta(
             'v3_activation:$_owner/$_dataset',
@@ -3218,7 +3218,7 @@ void main() {
             ],
           );
 
-          // Boundary probes (fix/176-maintenance 검수 표를 P1/P2 요구로 옮김).
+          // Boundary probes.
           const thirdConnection = '70000000-0000-4000-8000-000000000013';
           const strangerGrant = '00000000-0000-4000-8000-0000000000ff';
           const foreignLocal = '99999999-9999-4999-8999-999999999999';
@@ -3258,8 +3258,8 @@ void main() {
             await removeProbe(eventId);
           }
 
-          // Refused: rows the judgement cannot attribute (P2) or a row the
-          // current writer can select under a foreign tuple (P1).
+          // Refused: rows the judgement cannot attribute or a row the
+          // current writer can select under a foreign tuple.
           await probe(
             eventId: 'probe-newer-epoch',
             epoch: 8,

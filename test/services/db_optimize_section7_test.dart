@@ -30,7 +30,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/capture_judge.dart';
 
-/// answers 가 없으면 파싱한 답변일은 '' 이다(진행 중 행과 새 활동 없음).
+/// Answers 가 없으면 파싱한 답변일은 '' 이다(진행 중 행과 새 활동 없음).
 Map<String, dynamic> envelopeFor(
   String id, {
   String seed = '',
@@ -274,7 +274,7 @@ void main() {
       {for (final e in table.entries) '${e.key}': e.value},
       {for (final e in contractTable.entries) e.key: '${e.value}'},
     );
-    // fallback 규칙: 양수는 숫자 문자열·그 밖은 진행.
+    // Fallback 규칙: 양수는 숫자 문자열·그 밖은 진행.
     expect(mapCNowStatus(0), '진행');
     expect(mapCNowStatus('10'), '답변완료');
     expect(mapCNowStatus(16), '16');
@@ -530,7 +530,7 @@ void main() {
     );
     try {
       final result = await runAll();
-      // lease 대기 초과 → 일시 실패로 보류(partial), 덮지 않는다.
+      // Lease 대기 초과 → 일시 실패로 보류(partial), 덮지 않는다.
       expect(result.finished, isFalse);
       final meta = await DbOptimize.readMeta();
       expect(meta!['done'], isNot(true));
@@ -539,7 +539,7 @@ void main() {
       final row =
           (await d.query('reports', where: 'ID = ?', whereArgs: [id])).single;
       expect(row['상태'], '진행');
-      // lease 를 놓으면 다음 회차에 끝낸다.
+      // Lease 를 놓으면 다음 회차에 끝낸다.
       await store.releaseLease('personal_sync', 'other-engine');
       final second = await runAll();
       expect(second.finished, isTrue);

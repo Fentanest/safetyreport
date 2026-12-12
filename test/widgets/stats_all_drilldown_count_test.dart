@@ -14,7 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../tool/large_data_fixture.dart';
 
-/// 통계 전체 탭 카드 → 목록: 카드 건수 = 목록 건수(2026-10-18 Astra 교차 확인).
+/// 통계 전체 탭 카드 → 목록: 카드 건수 = 목록 건수.
 /// 통계 계산의 정적 대기열이 위젯 시험 사이의 가짜 시간 영역을 넘지 못해, 다른 통계 위젯 시험과 파일을 나눈다.
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {

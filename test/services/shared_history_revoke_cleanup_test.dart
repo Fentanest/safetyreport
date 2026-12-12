@@ -96,7 +96,7 @@ void main() {
   late String account;
   late Map<String, String> originalSecure;
 
-  // Native supplies a D320 candidate. Both eligibility and the cold runner
+  // Native supplies a candidate. Both eligibility and the cold runner
   // use the production obligation reader on the SQLite database and secure slots.
   setUp(() async {
     root = await Directory.systemTemp.createTemp('sharing-reset-cut');

@@ -1,4 +1,4 @@
-// SQ-P01 ③: 게이트의 조용한 갱신(60초 poll·앱 복귀)은 결과가 같으면 알리지 않는다.
+// 게이트의 조용한 갱신(60초 poll·앱 복귀)은 결과가 같으면 알리지 않는다.
 // 알림마다 루트·화면이 다시 빌드되므로 상태가 실제로 바뀔 때만 알린다.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';

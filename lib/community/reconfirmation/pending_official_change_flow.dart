@@ -216,7 +216,7 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
     return true;
   }
 
-  /// The setup lookup is explicit. A valid retained approval or a valid D422
+  /// The setup lookup is explicit. A valid retained approval or a valid
   /// keep candidate belongs to its original flow.
   Future<PendingAccountChangeIntake?> pendingOfficialChange() async =>
       (await _pendingOfficialCandidate())?.intake;

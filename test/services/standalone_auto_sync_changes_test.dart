@@ -569,7 +569,7 @@ void main() {
 
   // Native sender acceptance/coalescing is covered by NotificationSenderQueueTest.
   // This boundary fixture represents distinct queue events admitted by native code;
-  // the actual queue payload contains the report number, not the sender package.
+  // The actual queue payload contains the report number, not the sender package.
   for (final secondChanged in [false, true]) {
     test('공식 앱 처리 후 카카오톡 후속 알림: 실제 변경=$secondChanged', () async {
       await save(_detail(complete: false));

@@ -1,5 +1,5 @@
-// FIX-M 회귀 시험: 점검 중지·재개(R1-1·R1-4·R1-10, 결정 D4).
-// R1 재현 시험(r1_pause_hot_loop·r1_early_resume_rows)의 "버그가 있다" 단언을 "고쳐졌다"로 바꿨다.
+// 회귀 시험: 점검 중지·재개.
+// 재현 시험(r1_pause_hot_loop·r1_early_resume_rows)의 "버그가 있다" 단언을 "고쳐졌다"로 바꿨다.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

@@ -1,0 +1,548 @@
+{
+  "scenarios": {
+    "portal_login_list_native_detail": [
+      {
+        "source": "auth",
+        "method": "GET",
+        "path": "/api/v1/common/rsa/getPublicKey",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {},
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "auth",
+        "method": "POST",
+        "path": "/oauth/token",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {
+          "client_id": "web",
+          "grant_type": "password",
+          "loginType": "1",
+          "password": "present",
+          "username": "tester"
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport",
+        "query_keys": [
+          "C_FRM_DATE",
+          "C_RELATION2",
+          "C_TO_DATE",
+          "endRowNum",
+          "seachType",
+          "searchKeyWord",
+          "startRowNum",
+          "state"
+        ],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID,safepeople.accessToken,safepeople.refreshToken"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport",
+        "query_keys": [
+          "C_FRM_DATE",
+          "C_RELATION2",
+          "C_TO_DATE",
+          "endRowNum",
+          "seachType",
+          "searchKeyWord",
+          "startRowNum",
+          "state"
+        ],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID,safepeople.accessToken,safepeople.refreshToken"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 2200
+      },
+      {
+        "source": "app",
+        "method": "POST",
+        "path": "/api/usr/login",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "TECH_REAL",
+          "accept": "application/json",
+          "content-type": "text/plain; charset=utf-8",
+          "content_type": "application/json; charset=utf-8"
+        },
+        "fields": {
+          "cId": "tester",
+          "cPass": "present",
+          "langType": "present"
+        },
+        "head": {
+          "appid": "kr.go.safepeople",
+          "app_name": "안전신문고",
+          "app_version": "3.3.0",
+          "system_name": "Android",
+          "system_version": "30",
+          "device_id": "UNKNOWN",
+          "device_md": "Redmi K20 Pro",
+          "screen_id": "0",
+          "service_id": "smartOffice",
+          "action": "defensiveCode",
+          "callback_request_data_flag": "n"
+        },
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "app",
+        "method": "POST",
+        "path": "/api/singo/mySingoDetail",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "TECH_REAL",
+          "accept": "application/json",
+          "content-type": "text/plain; charset=utf-8",
+          "content_type": "application/json; charset=utf-8",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": {
+          "accessToken": "present",
+          "cNo": "SYN1",
+          "cPhoneNumber": "present",
+          "capabilityClientVersion": "present",
+          "jwtClientVersion": "present",
+          "langType": "present",
+          "sttemntNo": ""
+        },
+        "head": {
+          "appid": "kr.go.safepeople",
+          "app_name": "안전신문고",
+          "app_version": "3.3.0",
+          "system_name": "Android",
+          "system_version": "30",
+          "device_id": "UNKNOWN",
+          "device_md": "Redmi K20 Pro",
+          "screen_id": "1",
+          "service_id": "smartOffice",
+          "action": "defensiveCode",
+          "callback_request_data_flag": "n"
+        },
+        "delay_ms_since_prev": 500
+      },
+      {
+        "source": "app",
+        "method": "POST",
+        "path": "/api/singo/selectVhclSafeReport",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "TECH_REAL",
+          "accept": "application/json",
+          "content-type": "text/plain; charset=utf-8",
+          "content_type": "application/json; charset=utf-8",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": {
+          "accessToken": "present",
+          "cNo": "SYN1",
+          "cPhoneNumber": "present",
+          "capabilityClientVersion": "present",
+          "jwtClientVersion": "present",
+          "langType": "present"
+        },
+        "head": {
+          "appid": "kr.go.safepeople",
+          "app_name": "안전신문고",
+          "app_version": "3.3.0",
+          "system_name": "Android",
+          "system_version": "30",
+          "device_id": "UNKNOWN",
+          "device_md": "Redmi K20 Pro",
+          "screen_id": "2",
+          "service_id": "smartOffice",
+          "action": "defensiveCode",
+          "callback_request_data_flag": "n"
+        },
+        "delay_ms_since_prev": 500
+      }
+    ],
+    "portal_detail_401_relogin": [
+      {
+        "source": "auth",
+        "method": "GET",
+        "path": "/api/v1/common/rsa/getPublicKey",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {},
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "auth",
+        "method": "POST",
+        "path": "/oauth/token",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {
+          "client_id": "web",
+          "grant_type": "password",
+          "loginType": "1",
+          "password": "present",
+          "username": "tester"
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID,safepeople.accessToken,safepeople.refreshToken"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "auth",
+        "method": "POST",
+        "path": "/oauth/token",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "accept-language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {
+          "client_id": "web",
+          "grant_type": "refresh_token"
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID,safepeople.accessToken,safepeople.refreshToken"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 3000
+      }
+    ],
+    "portal_detail_429_exhausts_retries": [
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 10000
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 20000
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 30000
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 60000
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 180000
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/mypage/mysafereport/SYN1",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/json",
+          "authorization": "present",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 300000
+      }
+    ],
+    "satisfaction_submit_429_single_post": [
+      {
+        "source": "portal",
+        "method": "POST",
+        "path": "/api/v1/portal/statistics/satisfactionstatistics",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/html/common/popup/satisfaction.html?seq=SPP-SYNTHETIC&pn={phone}",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {
+          "C_PHONE2": "present",
+          "STSFDG_CAUSE": "친절해요",
+          "STSFDG_SCORE": "5",
+          "STTEMNT_NO": "SPP-SYNTHETIC"
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      }
+    ],
+    "satisfaction_lookup_submit_verify": [
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/statistics/satisfactionstatistics/score/SPP-SYNTHETIC/{phone}",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "POST",
+        "path": "/api/v1/portal/statistics/satisfactionstatistics",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/html/common/popup/satisfaction.html?seq=SPP-SYNTHETIC&pn={phone}",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*",
+          "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "origin": "https://www.safetyreport.go.kr"
+        },
+        "fields": {
+          "C_PHONE2": "present",
+          "STSFDG_CAUSE": "친절해요",
+          "STSFDG_SCORE": "5",
+          "STTEMNT_NO": "SPP-SYNTHETIC"
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      },
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/statistics/satisfactionstatistics/score/SPP-SYNTHETIC/{phone}",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+          "referer": "https://www.safetyreport.go.kr/",
+          "x-requested-with": "XMLHttpRequest",
+          "accept": "application/json, text/plain, */*"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      }
+    ],
+    "photo_capture_request": [
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/fileDown/synthetic.jpg",
+        "query_keys": [],
+        "headers": {
+          "user-agent": "Mozilla/5.0",
+          "cookie_names": "JSESSIONID"
+        },
+        "fields": null,
+        "head": null,
+        "delay_ms_since_prev": 0
+      }
+    ],
+    "sunwi_region_request": [
+      {
+        "source": "portal",
+        "method": "GET",
+        "path": "/api/v1/portal/introduction/safeSingoStatistics",
+        "query_keys": [],
+        "headers": {},
+        "fields": {
+          "request_count": 510,
+          "query_keys": [
+            "API_CTRD_CODE",
+            "API_SIGNGU_CODE",
+            "C_FRM_YM",
+            "C_TO_YM",
+            "seachDateType",
+            "searchYesterday"
+          ],
+          "headers": {
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+            "referer": "https://www.safetyreport.go.kr/",
+            "accept": "application/json, text/plain, */*"
+          }
+        },
+        "head": null,
+        "delay_ms_since_prev": 0
+      }
+    ]
+  }
+}

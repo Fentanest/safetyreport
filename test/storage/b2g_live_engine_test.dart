@@ -1,6 +1,6 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 gate item 9 (Reviewer(sol) b24 재검수 296f72f4, Astra 7절 9): another, live engine's work in progress is
-// kept while a dead engine of the same family is cleaned up (P10) and reclaimed.
+// Another, live engine's work in progress is
+// kept while a dead engine of the same family is cleaned up and reclaimed.
 //
 // Live engine L (its own real helper) holds at once: a read transaction with a paged cursor on the personal
 // DB, an uncommitted writer on the community DB, a half-written temporary snapshot copy (destination in an

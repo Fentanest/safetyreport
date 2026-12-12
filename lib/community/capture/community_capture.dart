@@ -1,7 +1,7 @@
 import 'server_completed.dart' show applyPendingDeletionIn;
 import 'original_observation_scope.dart';
 
-// 커뮤니티 capture (contracts/community-ingest/observation.md 4절, local-store.md).
+// 커뮤니티 capture (contracts/community-ingest/observation.md, local-store.md).
 //
 // 인터페이스 계약 interfaces.md 모바일 절의 Dart 동등 이름:
 //   buildAdapterInput / buildPayload / canonicalJson / capture / markPersonalSave.
@@ -25,7 +25,7 @@ export 'canonical_json.dart' show canonicalJson;
 export 'observation_rules.dart' show buildPayload;
 
 /// 공유 payload 버전을 올리지 않고 파서만 구분한다.
-// 2026-10-17 상세 원본 기반 DB 최적화 대상(명세 3-1, 서버 pc-parser-13 과 같은 시점).
+// 2026-10-17 상세 원본 기반 DB 최적화 대상(명세, 서버 pc-parser-13 과 같은 시점).
 const String mobileParserVersion = 'mobile-parser-13';
 
 /// 공식 상세 응답에서 읽은 좌표. null이면 좌표 없는 관측으로 보낸다.
@@ -43,7 +43,7 @@ class GeocodeHit {
   };
 }
 
-/// Report → 어댑터 입력 (observation.md 2절 모바일 열).
+/// Report → 어댑터 입력 (observation.md 모바일 열).
 ///
 /// progressStatus = 상세의 C_NOW 라벨(`report.result`). detail_status 기록용이며
 /// payload 에는 들어가지 않는다. geo 는 공식 상세 응답의 좌표만 쓴다.
@@ -144,13 +144,13 @@ class CaptureStoreUnavailable extends StateError {
   CaptureStoreUnavailable(super.message);
 }
 
-/// event 결정 (observation.md 4절, 2026-09-28 개정 · 2026-12-07 전 상태 백업).
+/// event 결정 (observation.md, 2026-09-28 개정 · 2026-12-07 전 상태 백업).
 ///
 /// [prevSha]/[prevEligible] = 같은 로컬 데이터셋의 가장 최근 journal 행
 /// (없으면 null). [prevEligible] 은 인터페이스 형태 유지용으로 받는다.
 /// prev 와 sha 가 같으면 null, 아니면 'completed_observation'.
 ///
-/// [backupAllStatuses] 는 사용자 결정 D528·D542(이슈 156)에 따른 앱 캡처 경로용이다.
+/// [backupAllStatuses] 는 사용자 결정 · 에 따른 앱 캡처 경로용이다.
 /// 지도 공개 적격(eligible)은 `source_journal.eligible` 로컬 메타일 뿐 전송·백업 대상
 /// 여부가 아니므로, 캡처는 이 값을 true 로 넘겨 취하·처리 중·이송·보완요청·기타
 /// 비완료 관측도 새 백업 이벤트로 만든다. 기본값 false 는 PC·지도와 공유하는
@@ -205,7 +205,7 @@ Future<CaptureResult> capture(
     throw StateError('supplement_recapture_requires_before_write');
   }
   var payload = resend ? <String, Object?>{} : buildPayload(adapterInput);
-  // REVIEW3 낮음-1: 상한 초과 원문 기관코드는 조용히 null 로 버리지 않고 명시적
+  // 낮음-1: 상한 초과 원문 기관코드는 조용히 null 로 버리지 않고 명시적
   // 거절한다. 원문은 로컬 신고 DB에 그대로 있고, journal/outbox 에 사유를
   // 기록한다(서버 edge·PC와 동일 사유 문자열).
   var codeBlocked = isAgencyCodeTooLong(adapterInput['agency_code']);
@@ -266,9 +266,9 @@ Future<CaptureResult> capture(
         );
         if (active.isNotEmpty) originalRow = active.single;
       }
-      // 같은 grant·owner·dataset·이름공간의 관측만 재해석한다(재라벨 금지, D206·D212·D215).
+      // 같은 grant·owner·dataset·이름공간의 관측만 재해석한다(재라벨 금지).
       // 개인 저장이 확인된(saved) 관측만 발급한다 — 미확인 pending/failed는 보내지 않고
-      // 호출자가 보류한다(D212·D214·D234). 재파싱은 차단된 관측 전체를 막고, 재전송의
+      // 호출자가 보류한다. 재파싱은 차단된 관측 전체를 막고, 재전송의
       // 삭제 차단은 아래 resend 검사가 맡는다(그 밖의 차단 사유는 새 관측에서 다시 정한다).
       if (originalRow == null ||
           !sameGrantObservationScope(
@@ -457,7 +457,7 @@ Future<CaptureResult> capture(
           : prev?['payload_sha256']?.toString(),
       prevEligible: prev == null ? null : (prev['eligible'] as int? ?? 0) == 1,
       payloadSha: sha,
-      // D528·D542: 비완료 상태도 서버 백업 대상이므로 eligible 은 로컬 메타일 뿐
+      // 비완료 상태도 서버 백업 대상이므로 eligible 은 로컬 메타일 뿐
       // 이벤트 발급/전송을 막지 않는다.
       backupAllStatuses: true,
     );
@@ -522,13 +522,13 @@ Future<CaptureResult> capture(
         ['pending', 'failed'].contains(prev['personal_save_state'])) {
       // A new successful fetch must not disappear behind an older uncommitted
       // equal-content attempt. It gets its own nonce and exact save witness.
-      // D528: 이 복구는 완료 신고 전용이 아니다 — 비완료 백업도 같은 경로로 보낸다.
+      // 이 복구는 완료 신고 전용이 아니다 — 비완료 백업도 같은 경로로 보낸다.
       eventType = 'completed_observation';
     }
     final rawMissing = rawMode && rawEvent == null;
     if (scope.isLocalDraft && rawMissing) eventType = 'completed_observation';
     if (force || (rawMissing && prev?['blocked_reason'] != 'raw_required')) {
-      // D528: eligible 여부와 무관하게 사용자가 요청한 재수집(force)·원문 누락
+      // Eligible 여부와 무관하게 사용자가 요청한 재수집(force)·원문 누락
       // 복구는 새 이벤트를 만든다.
       eventType = 'completed_observation';
     }
@@ -537,13 +537,13 @@ Future<CaptureResult> capture(
       throw const UploadScopeChanged();
     }
 
-    // REVIEW4 낮음: 길이 초과 원문 코드는 payload가 직전과 같아도 명시적
+    // 낮음: 길이 초과 원문 코드는 payload가 직전과 같아도 명시적
     // 거절 이벤트를 만든다(PC와 1:1). 이미 같은 sha·같은 blocked 사유로
-    // 기록됐으면 quiet 유지. D528: 비완료 백업도 차단 전환을 기록한다.
+    // 기록됐으면 quiet 유지. 비완료 백업도 차단 전환을 기록한다.
     if (eventType == null) {
       final prevBlocked =
           prev?['blocked_reason']?.toString() == 'blocked:$agencyCodeTooLong';
-      // REVIEW5: 차단된 장문 코드를 null로 고치면 payload 해시가 같더라도
+      // 차단된 장문 코드를 null로 고치면 payload 해시가 같더라도
       // 전송 가능한 새 완료 관측을 발급한다(PC와 1:1).
       if (codeBlocked != prevBlocked) {
         eventType = 'completed_observation';

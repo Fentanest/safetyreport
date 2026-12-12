@@ -103,8 +103,7 @@ void main() {
     });
   });
 
-  // SQ-P09: 예전에는 검색 진입 전에 그 분류의 200건 목록을 읽고(fetchCategoryReports)
-  // 그 분류를 refreshAll 대상에 올렸다. 드릴다운 목록은 페이지 조회가 직접 읽으므로 분류만 정한다.
+  // 드릴다운 목록은 페이지 조회가 직접 읽으므로 분류만 정한다.
   test('상세 시트 "같은 조건" 진입은 분류만 확인하고 분류 목록을 읽지 않는다', () async {
     final provider = _RecordingReportProvider(categoryBeforeRefresh: 'traffic');
     addTearDown(provider.dispose);

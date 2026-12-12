@@ -5,7 +5,7 @@ import '../sharing/sharing_assembly.dart';
 import 'auth_commit_fence.dart' show AuthFenceWait;
 import 'shared_scope_assessment.dart';
 
-/// D213: the one FLOW service supplies selection/history only. The strict auth
+/// The one FLOW service supplies selection/history only. The strict auth
 /// service and original local broker supply shared obligations; OWNER supplies
 /// its strict personal owner/file/config/phase snapshot. No 206/native call and
 /// no inferred local-only route is made by this assembly.

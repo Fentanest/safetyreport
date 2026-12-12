@@ -262,7 +262,7 @@ class _SummaryTile extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 2),
-        // 금액·건수는 숫자와 단위를 한 줄에 둔다(L-9: 줄바꿈하면 "원"·"건"만 다음 줄에 남았다).
+        // 금액·건수는 숫자와 단위를 한 줄에 둔다(줄바꿈하면 "원"·"건"만 다음 줄에 남았다).
         // 타일 폭을 넘으면 말줄임 대신 비율대로 줄여 값 전체를 보인다.
         FittedBox(
           fit: BoxFit.scaleDown,
@@ -405,7 +405,7 @@ class _MonthlyTrendCard extends StatelessWidget {
                 _LegendSwatch(color: barColor, label: '처리(답변) 건수'),
                 if (fineSeries != null)
                   _LegendSwatch(color: fineColor, label: '그중 과태료'),
-                // 막대와 같은 빗금 무늬로 그린다 — 색 농도만으로 구분하지 않는다(SQ-U24).
+                // 막대와 같은 빗금 무늬로 그린다 — 색 농도만으로 구분하지 않는다.
                 _LegendSwatch(
                   key: const ValueKey('stats-trend-legend-current'),
                   color: barColor,
@@ -502,7 +502,7 @@ class _MonthlyTrendCard extends StatelessWidget {
         months.first.substring(0, 4) != months.last.substring(0, 4);
     final labelEvery = months.length <= 12 ? 1 : (months.length / 12).ceil();
 
-    // 축 글자 11(SQ-U09). 예약 폭·높이는 글꼴 배율에 맞춰 잰다.
+    // 축 글자 11. 예약 폭·높이는 글꼴 배율에 맞춰 잰다.
     final textScaler = MediaQuery.textScalerOf(context);
     final axisStyle = TextStyle(
       fontSize: _axisFontSize,
@@ -554,7 +554,7 @@ class _MonthlyTrendCard extends StatelessWidget {
               reservedSize: leftReserved,
               interval: yInterval,
               getTitlesWidget: (value, meta) {
-                // 맨 위 눈금(차트 위 경계) 숫자는 절반이 잘려 그리지 않는다(SQ-U09).
+                // 맨 위 눈금(차트 위 경계) 숫자는 절반이 잘려 그리지 않는다.
                 if (value != value.roundToDouble() ||
                     value >= meta.max ||
                     value > maxValue + yInterval) {
@@ -698,7 +698,7 @@ class _LegendSwatch extends StatelessWidget {
 
 /// 45° 빗금 무늬. 옅은 바탕([fillAlpha])에 진한 [color] 줄을 [period] 간격으로 그린다.
 /// 막대 크기와 상관없이 같은 픽셀 간격이 되도록 절대 좌표로 반복한다.
-/// 월별 추이의 '이번 달(집계 중)' 막대와 범례에 쓴다 — 색 농도만으로 구분하지 않기 위해(SQ-U24).
+/// 월별 추이의 '이번 달(집계 중)' 막대와 범례에 쓴다 — 색 농도만으로 구분하지 않기 위해.
 class StatsHatchGradient extends Gradient {
   final Color color;
   final double fillAlpha;

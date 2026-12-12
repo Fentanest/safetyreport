@@ -125,7 +125,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
     final gate = widget.gate;
     if (gate.writerConnectionDelayed) {
       final waiting = gate.serverWaitActive;
-      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다(B3). 여기서 두면 띠마다 쌓인다.
+      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다. 여기서 두면 띠마다 쌓인다.
       return Material(
         color: Theme.of(context).colorScheme.secondaryContainer,
         child: Padding(
@@ -158,7 +158,7 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
     final clock =
         '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
     final checking = seconds == 0 ? '잠시 뒤 다시 확인해요.' : '$clock 뒤 다시 확인해요.';
-    // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다(B3). 여기서 두면 띠마다 쌓인다.
+    // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다. 여기서 두면 띠마다 쌓인다.
     return Material(
       color: Theme.of(context).colorScheme.secondaryContainer,
       child: Padding(
@@ -193,7 +193,7 @@ class ClientServerWaitingBanner extends StatelessWidget {
       if (!gate.clientServerCheckPending && !unconfigured) {
         return const SizedBox.shrink();
       }
-      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다(B3). 여기서 두면 띠마다 쌓인다.
+      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다. 여기서 두면 띠마다 쌓인다.
       return Material(
         color: Theme.of(context).colorScheme.secondaryContainer,
         child: Padding(

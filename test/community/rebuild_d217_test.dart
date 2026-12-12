@@ -1,4 +1,4 @@
-// D217: rebuild factory 배선 — 로컬 개인 확인·공유 상태·공유 wake 주입.
+// Rebuild factory 배선 — 로컬 개인 확인·공유 상태·공유 wake 주입.
 // 계약 파일 verbatim 반입 + 생성자 변경은 손대지 않는다(상태 파일에 md5 기록).
 import 'dart:io';
 

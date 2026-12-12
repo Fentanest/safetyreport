@@ -122,7 +122,7 @@ class _FakeAuth {
   });
 }
 
-/// 세션 키 첫 쓰기를 실패시키는 보안 저장소(서버 기술일지 2026-10-04 D2-05 회귀).
+/// 세션 키 첫 쓰기를 실패시키는 보안 저장소.
 class _FailFirstSessionWrite extends FlutterSecureStorage {
   _FailFirstSessionWrite() : super();
   int failures = 1;
@@ -271,7 +271,7 @@ void main() {
       },
     );
 
-    // F8-5: 복원용 메모리 id_token 슬롯은 서버 nonce 로그인에서만 채운다.
+    // 복원용 메모리 id_token 슬롯은 서버 nonce 로그인에서만 채운다.
     test('a normal owner login keeps no restore id token (F8-5)', () async {
       final normal = await owner.verify(
         interaction: acceptTestOwner,
@@ -532,7 +532,7 @@ void main() {
       final pending =
           jsonDecode(secure[CommunityAuthService.pendingLoginKey]!) as Map;
       expect(pending['verifier'], hasLength(43));
-      // verifier 는 URL 에 없다.
+      // Verifier 는 URL 에 없다.
       expect(url.toString(), isNot(contains(pending['verifier'] as String)));
       expect(svc.state.value.phase, CommunityAccountPhase.awaitingBrowser);
       expect(fake.requests, isEmpty);
@@ -728,7 +728,7 @@ void main() {
       expect(logout.headers['Authorization'], 'Bearer acc-old');
     });
 
-    // D282-1: 카카오 연결 끊기로 서버 계정이 지워지면 같은 카카오로 다시 로그인할 때 사용자 id 가 새로 생긴다.
+    // 카카오 연결 끊기로 서버 계정이 지워지면 같은 카카오로 다시 로그인할 때 사용자 id 가 새로 생긴다.
     // 같은 회원번호면 같은 사람이다 — 계정 교체 경고를 내지 않는다. 회원번호가 다르거나 한쪽이라도 모르면 경고한다.
     for (final (label, oldMember, newMember, warns) in [
       ('같은 회원번호·새 사용자 id', '920001', '920001', false),

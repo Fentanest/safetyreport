@@ -1,5 +1,5 @@
-/// D290 신호 함수 `community-kakao-unlink-check` 의 요청·응답 모양. 이 함수의 계약은
-/// 이 파일에만 둔다(`.team/reports/UNLINK-SIGNAL-DESIGN.md` 2절). 전송은
+/// 신호 함수 `community-kakao-unlink-check` 의 요청·응답 모양. 이 함수의 계약은
+/// 이 파일에만 둔다(`.team/reports/UNLINK-SIGNAL-DESIGN.md`). 전송은
 /// `CommunityAccountClient.kakaoUnlinkCheck` 가 공통 전송 경로로 한다.
 ///
 /// 서버가 "끊겼다"고 확실히 답한 것은 200 `{"protocol":1,"unlinked":true}` 하나뿐이다.
@@ -12,7 +12,7 @@ enum KakaoUnlinkAnswer {
   /// 200 `unlinked:true` — 카카오 연결이 끊겨 계정이 지워졌다(지우는 중 포함).
   unlinked,
 
-  /// 200 `unlinked:false` — 지금은 표식이 없다. 나중에 달라질 수 있다.
+  /// 200 `unlinked:false` — 지금은 표식이 없다.
   notUnlinked,
 
   /// 401 이고 본문 코드가 `auth_required` — 이 증명으로는 물을 수 없다.
@@ -70,7 +70,7 @@ abstract final class KakaoUnlinkSignal {
   );
   static final _secret = RegExp(r'^[A-Za-z0-9_-]{43}$');
 
-  /// (ㄷ) 증명으로 보낼 수 있는 모양인가(서버 2-1절과 같은 모양: 사용자 id 는 UUID,
+  /// (ㄷ) 증명으로 보낼 수 있는 모양인가(서버 계약과 같은 모양: 사용자 id 는 UUID,
   /// 비밀은 base64url 43자). 앱이 만든 값은 늘 이 모양이다. 아니면 저장 값이 손상된
   /// 것이고 서버는 401 `auth_required` 로 답할 뿐이므로 보내지 않는다.
   static bool connectionProofSendable({

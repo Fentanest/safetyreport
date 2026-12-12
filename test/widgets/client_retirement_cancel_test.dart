@@ -1,4 +1,4 @@
-// D178: retired transfer phases cannot resume. Only settings reset remains.
+// Retired transfer phases cannot resume. Only settings reset remains.
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

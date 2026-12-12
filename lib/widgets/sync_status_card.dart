@@ -7,7 +7,7 @@ import '../services/sync_engine.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
-/// 하단 탭에서 빠진 동기화 화면으로 가는 대시보드 진입점 (D-06).
+/// 하단 탭에서 빠진 동기화 화면으로 가는 대시보드 진입점.
 /// 실제 실행·설정은 기존 CrawlScreen 이 그대로 담당한다.
 class SyncStatusCard extends StatefulWidget {
   const SyncStatusCard({super.key});
@@ -35,7 +35,7 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
 
   @override
   Widget build(BuildContext context) {
-    // 동기화 중·데모 여부만 구독한다(SQ-P07).
+    // 동기화 중·데모 여부만 구독한다.
     final p = context
         .select<ReportProvider, ({bool isSyncing, bool isStandaloneDemo})>(
           (p) => (isSyncing: p.isSyncing, isStandaloneDemo: p.isStandaloneDemo),

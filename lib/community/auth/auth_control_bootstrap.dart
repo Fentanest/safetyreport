@@ -16,7 +16,7 @@ import '../campaign/control/legacy_adoption_gateway.dart' show OwnerLegacyIntake
 
 enum ControlBootstrapStatus { ran, waiting, unavailable }
 
-/// The one failure code of a bootstrap (diagnostics and result use the same value). A CREATION-SCOPE §4 refusal
+/// The one failure code of a bootstrap (diagnostics and result use the same value). A refusal
 /// (no binding was made, no verify was sent) already carries its typed reason (creation_*, activation_*, native_*)
 /// and is passed through unchanged.
 String bootstrapFailureCode(Object error) => switch (error) {
@@ -33,7 +33,7 @@ class ControlBootstrapResult {
   WorkerCompletionProof? completion;
 
   /// The original `beginBootstrap` answered Busy (another engine's capability still holds the row) and the
-  /// operation's own cleanup finished. Only this outcome waits for availability (ENGINE-ORPHAN 4.1).
+  /// operation's own cleanup finished. Only this outcome waits for availability.
   bool busy = false;
 }
 
@@ -47,24 +47,24 @@ class AuthControlBootstrap {
     this.consumerOwner,
   }) : broker = broker ?? client.broker;
 
-  /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the consumer of this bootstrap's capability. Only the
+  /// The consumer of this bootstrap's capability. Only the
   /// control-only recovery continuation passes it — native's recovery consumer, which ControlRecoveryGate
   /// requires for beginBootstrap/bootstrapDbVerified/bootstrapActualEnd. Null (every other caller): a fresh
   /// nonce per run, as before.
   final String? consumerOwner;
 
-  /// CREATION-SCOPE §4 (D253): the first native bind goes through [ActivationFirstBind] only.
+  /// The first native bind goes through [ActivationFirstBind] only.
   final BootstrapFirstBind firstBind;
   final CampaignControlClient client;
   final Future<String> Function()? bootstrapDb;
   final String Function() newId;
   final OwnershipBroker broker;
 
-  /// ENGINE-ORPHAN 4.1 (D236 forced shutdown): when the original preparation is Busy because a lost
+  /// When the original preparation is Busy because a lost
   /// engine's bootstrap still drains, wait for native's wake-only `awaitBootstrapAvailability` and retry
-  /// the ORIGINAL preparation once. The wait runs OUTSIDE owned work (W1: it never holds owned
+  /// the ORIGINAL preparation once. The wait runs OUTSIDE owned work (it never holds owned
   /// disposal), authorizes nothing and polls nothing; native wakes it when the observed row is removed.
-  /// If B's own session ends first (W2) the wait ends and the original Busy outcome is returned.
+  /// If B's own session ends first the wait ends and the original Busy outcome is returned.
   Future<ControlBootstrapResult> run({
     WorkerSession? session,
     bool endCapabilityOnFailure = false,
@@ -239,7 +239,7 @@ class AuthControlBootstrap {
       session?.bootstrapIoStarted = true;
       late String uuid;
       try {
-        // ENGINE-ORPHAN 3.2: the whole bootstrap I/O is ONE native-admitted activity fenced by
+        // The whole bootstrap I/O is ONE native-admitted activity fenced by
         // this original capability; it is registered before the first open and ends at raw join.
         uuid = await broker.runRelatedActual(
           () => BootstrapIoScope.run<String>(capability!, open),
@@ -266,7 +266,7 @@ class AuthControlBootstrap {
         },
       );
       // The verify intent becomes this operation's close intent only when it is actually sent. A first bind that
-      // refuses before verifying (CREATION-SCOPE §4, D253) must leave nothing for cleanup to "resolve": otherwise
+      // refuses before verifying must leave nothing for cleanup to "resolve": otherwise
       // cleanup would execute this never-sent verify and bind native to a D the first bind refused.
       final confirmed = await firstBind.bind(
         capability: capability!,

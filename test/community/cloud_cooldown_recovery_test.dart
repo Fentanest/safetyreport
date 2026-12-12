@@ -421,7 +421,7 @@ void main() {
       releaseProbe.complete();
       await probeFuture;
 
-      // probe 가 기억한 마감과 저장된 마감이 그대로 같으므로 바로 지워져 즉시 회복한다.
+      // Probe 가 기억한 마감과 저장된 마감이 그대로 같으므로 바로 지워져 즉시 회복한다.
       expect(await CloudAvailability.shared!.coolingDown(), isFalse);
       expect(await CloudAvailability.shared!.deadline(), isNull);
     },

@@ -968,7 +968,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
           throw const FormatException('owner_credentials_unavailable');
         }
       }
-      // R2-1: 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
+      // 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
       // 회원으로 맞춘다. 표식이 옛 회원에 남으면 개인 접근 게이트가 새 주인을
       // 격리(ownerQuarantined)로 막는다. 주인 변경과 같이 디스크에 확정한다.
       await prefs.setString(prefsMemberIdKey, candidate.account.memberId);

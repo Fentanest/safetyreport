@@ -11,11 +11,11 @@ enum V3Activation { v3, v2 }
 
 /// Decide the upload lane for a single stateless check.
 ///
-/// Sticky activation (D23) lives in the uploader around this kernel: once a
+/// Sticky activation lives in the uploader around this kernel: once a
 /// scope is active it stays v3, and fetch failures/malformed/`[1]`-shaped
 /// answers become lane retries instead of v2.
 ///
-/// - `isStagingBuild` → v3 (D24: staging builds always use v3, no fetch,
+/// - `isStagingBuild` → v3 (staging builds always use v3, no fetch,
 ///   no advertisement gate; the staging server is the v3 reference env).
 /// - Live status advertising 3 (`[3]`, `[2, 3]`, ...) → v3.
 ///   The runtime `upload_allowed` gate still applies per execution.

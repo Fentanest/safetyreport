@@ -209,7 +209,7 @@ void main() {
     expect((await check()).status, PersonalAccessStatus.noOfficialAccount);
   });
 
-  // R2-1: 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
+  // 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
   // 회원으로 맞춘다. 표식이 옛 회원에 남으면 개인 접근이 격리로 막힌다.
   test('a restore accept then a normal accept keeps the owner gate open (R2-1)',
       () async {
@@ -318,7 +318,7 @@ void main() {
     expect(await owner.currentKakaoId(), '910001');
   });
 
-  // R3-1: DB 커밋 뒤 응답만 끊긴 예외는 자격·표식을 유지한다. 권위 있는 DB
+  // DB 커밋 뒤 응답만 끊긴 예외는 자격·표식을 유지한다. 권위 있는 DB
   // 주인을 다시 읽어 같을 때만 남긴다.
   test('a committed owner survives a throwing record owner on the normal accept (R3-1)',
       () async {

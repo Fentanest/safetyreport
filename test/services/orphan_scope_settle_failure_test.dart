@@ -1,4 +1,4 @@
-// Review P3-1: a helper scope-settle attempt that produces no evidence still releases NOTHING (fail-safe, same
+// A helper scope-settle attempt that produces no evidence still releases NOTHING (fail-safe, same
 // claim retries later), and its failure is recorded by a closed kind instead of vanishing in `catch (_) {}`.
 import 'dart:async';
 import 'dart:isolate';
@@ -86,7 +86,7 @@ void main() {
     });
   }
 
-  // Review P3-3: busy only because of other family work → wait for the helper's idle event, then reclaim again.
+  // Busy only because of other family work → wait for the helper's idle event, then reclaim again.
   group('busy scope is re-settled when its family becomes idle', () {
     late ReceivePort helper;
     late Completer<void> idle;

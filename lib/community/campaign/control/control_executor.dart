@@ -74,7 +74,7 @@ class ControlExecutor {
   final String Function(Object)? classifyFailure;
   final OwnershipBroker broker;
 
-  /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the consumer every driver/unit allocation of this executor is
+  /// The consumer that every driver/unit allocation of this executor is
   /// made for. Only the control-only recovery continuation passes it — native's recovery consumer, which
   /// ControlRecoveryGate requires for the restricted entry. Null (every other caller): a fresh nonce per
   /// allocation, as before.

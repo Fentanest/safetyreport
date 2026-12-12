@@ -37,7 +37,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   });
   tearDown(() => debugSrSnackElapsed = null);
   // 호스트에는 native 설치 ID 플러그인이 없다. 공유 저장소 genesis는 설치 ID를 할당·재사용해 Present여야
-  // 시작한다(CREATION-SCOPE B행·F1). 시험마다 합성 Present 값으로 되돌려 둔다 — genesis 경계 자체를 보는
+  // 시작한다. 시험마다 합성 Present 값으로 되돌려 둔다 — genesis 경계 자체를 보는
   // 시험은 이 값을 null로 두고 채널 흉내나 실패 값을 직접 넣는다.
   // setUpAll은 setUp보다 먼저 돌므로 처음에 한 번 두고, 시험이 바꿔도 다음 시험·다음 묶음의 setUpAll 전에
   // 되돌아오도록 setUp·tearDown 양쪽에서 다시 둔다.

@@ -1,7 +1,5 @@
-// Reviewer(sol) fold209-7060def4 test (source: .team/reviews/fold209-7060def4-evidence/fold209_review_test.dart), brought in unchanged except the
-// native read mock of the 200-window case, which now models the read contract with `prefer` (see the comment there).
+// The native read mock of the 200-window case now models the read contract with `prefer` (see the comment there).
 // The reviewer's copies of the 8 submitted tests are left out here: they live in fold209_single_sync_test.dart.
-// (Their helper statusOf is then unused; the reviewer's prints stay.)
 // ignore_for_file: avoid_print, unused_element
 // Fold 2026-11-09 (alpha 209): long-press single sync showed only '동기화 요청: 1건' and nothing else.
 // - The queue always took its oldest item first and stopped at the first failure, so an older item that kept
@@ -200,8 +198,6 @@ void main() {
     catch(e){print('diagnostic=$e');expect(e.toString(),isNot(contains('PRIVATE_RECORD_CANARY')),reason:'diagnostics should retain type/code, not source excerpts');}
   });
 
-  // Reviewer(sol) fold209-r1-6a7ae1d6: two more boundary tests, brought in unchanged (source:
-  // .team/reviews/fold209-r1-6a7ae1d6-evidence/fold209_r1_boundaries_test.dart).
   test('review r1: user stop must cancel the handed-over request too', () async {
     await seed(_old); await seed(_mine);
     final entered = Completer<void>(), release = Completer<void>();

@@ -1,5 +1,4 @@
-// Reviewer(sol) gatedb-3995fa40 P3: a connection left open by another engine makes a
-// file operation refuse with DatabaseStorageBusy. The settings screen must keep that plain
+// File operation refuse with DatabaseStorageBusy. The settings screen must keep that plain
 // reason ("지금은 자료를 사용 중이라 이 작업을 할 수 없어요.") instead of the generic file-save failure.
 //
 // #156 3-a removed the personal DB backup button. The remaining user-reachable file export

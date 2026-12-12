@@ -18,7 +18,7 @@ import 'package:safetyreport/community/v3/wire.dart';
 
 import '../fixed_random.dart';
 
-// b46: an expired device-check nonce (409 `attestation_nonce_expired`) must not
+// an expired device-check nonce (409 `attestation_nonce_expired`) must not
 // stop every community request, must keep its original failure type, and must
 // not turn into a one-second retry storm. A real Google/ingest 503 still keeps
 // the shared cooldown AND its original error visible (no `cloud_cooldown` veil).
@@ -249,7 +249,7 @@ void main() {
     expect(await cloud.consecutiveFailures(), 0);
     expect(delays, [const Duration(seconds: 1)]);
 
-    // Positive control (Neon 3): the same harness DOES cool down on a real 503.
+    // Positive control: the same harness DOES cool down on a real 503.
     final direct = api(client, tokenRejections: tokenRejections);
     await expectLater(
       CloudAvailability.withWriteExecutor(

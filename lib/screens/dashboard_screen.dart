@@ -55,7 +55,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   );
 
   Widget _buildMeasured(BuildContext context) {
-    // 이 화면이 그리는 값만 구독한다(SQ-P07). 최근 답변은 요약 또는 분류 미리보기에서 계산한다.
+    // 이 화면이 그리는 값만 구독한다. 최근 답변은 요약 또는 분류 미리보기에서 계산한다.
     context.select<ReportProvider, Object>(
       (p) => (
         p.appMode,
@@ -74,7 +74,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        // 제목은 제 폭을 먼저 쓰고(최대 60%), 남는 폭이 모자랄 때만 모드 배지를 줄인다(SQ-U04 큰 글꼴).
+        // 제목은 제 폭을 먼저 쓰고(최대 60%), 남는 폭이 모자랄 때만 모드 배지를 줄인다.
         title: LayoutBuilder(
           builder: (context, constraints) => Row(
             children: [
@@ -98,7 +98,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
         ),
-        // 탭별 동작은 왼쪽, 설정은 항상 맨 끝(SQ-U16).
+        // 탭별 동작은 왼쪽, 설정은 항상 맨 끝.
         actions: const [SyncActionButton(), SettingsActionButton()],
       ),
       body: Column(
@@ -218,7 +218,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         stats.tUnconfirmedCount;
     return SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
-      // 가로 모드 좌우 컷아웃·내비 여백(SQ-U26).
+      // 가로 모드 좌우 컷아웃·내비 여백.
       padding: srPagePadding(context, const EdgeInsets.all(16)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -250,8 +250,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   // ── 처리 상태 요약 ─────────────────────────────────
-  // 전체 건수를 머리 한 줄에 두고 상태 6종을 칸으로 둔다(SQ-U15). 칸 높이는 내용 높이를 따른다
-  // (고정 가로세로 비율 없음 — 큰 글꼴에서 넘치지 않게, SQ-U04). 휴대전화 폭은 3열×2줄,
+  // 전체 건수를 머리 한 줄에 두고 상태 6종을 칸으로 둔다. 칸 높이는 내용 높이를 따른다
+  // (고정 가로세로 비율 없음 — 큰 글꼴에서 넘치지 않게). 휴대전화 폭은 3열×2줄,
   // 글꼴 1.5배 이상이거나 칸이 너무 좁으면 2열×3줄. 6은 2·3 모두로 나눠져 혼자 남는 칸이 없다.
   Widget _buildSummaryGrid(DashboardStats stats) {
     final statuses = <_StatusTileData>[
@@ -305,7 +305,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       children: [
         _buildTotalTile(
           stats.total,
-          // 취하를 숨기는 설정이어도 '전체'에는 취하가 들어 있다 — 서버 대시보드와 같이 밝힌다(기술일지 O-01)
+          // 취하를 숨기는 설정이어도 '전체'에는 취하가 들어 있다 — 서버 대시보드와 같이 밝힌다.
           withdrawIncluded: stats.withdrawGraphCount == 0
               ? stats.withdrawRawCount
               : 0,
@@ -776,7 +776,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             key: ValueKey('dashboard-legend-${e.$3}'),
                             padding: const EdgeInsets.symmetric(vertical: 4),
                             // 이름과 건수·비율은 항상 한 줄. 폭이 모자라면 건수·비율 글자만 줄인다
-                            // (예전엔 다음 줄로 내려가 '일부수용' 줄만 두 줄이 됐다).
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -870,7 +869,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     List<Report> items,
     int? total,
   ) {
-    // 대시보드에는 3건까지 한 줄 요약만 둔다(SQ-U15). 전체는 신고관리 > 감시 목록.
+    // 대시보드에는 3건까지 한 줄 요약만 둔다. 전체는 신고관리 > 감시 목록.
     const previewLimit = 3;
     final shown = items.length < previewLimit ? items.length : previewLimit;
     final allCount = (total ?? 0) > items.length ? total! : items.length;
@@ -891,7 +890,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
             ),
-            // 하단 탭 신고관리(2)의 "감시 목록"으로 전환한다 — 화면을 새로 쌓지 않는다(SQ-U06).
+            // 하단 탭 신고관리(2)의 "감시 목록"으로 전환한다 — 화면을 새로 쌓지 않는다.
             TextButton.icon(
               icon: const Icon(Icons.chevron_right, size: 18),
               iconAlignment: IconAlignment.end,

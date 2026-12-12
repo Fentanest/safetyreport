@@ -1,4 +1,4 @@
-// registry 런타임 연결 (REVIEW2 높음-3·중간-3): asset 번들 선언, 현행명 표시·집계,
+// Registry 런타임 연결 (REVIEW2 높음-3·중간-3): asset 번들 선언, 현행명 표시·집계,
 // 원문 기관코드 NULL 왕복.
 import 'dart:convert';
 import 'dart:io';

@@ -242,7 +242,7 @@ void main() {
         ('raw_hash_changed_refetch', false),
         ('raw_observation_mismatch', false),
         ('personal_snapshot_changed', false),
-        // D528: 비완료 관측을 영구 보류로 남긴 옛 사유도 이제 재캡처 대상이다.
+        // 비완료 관측을 영구 보류로 남긴 옛 사유도 이제 재캡처 대상이다.
         ('ineligible_current_status', false),
         // Compaction no longer turns a recapture target into a non-send.
         ('raw_observation_mismatch', true),

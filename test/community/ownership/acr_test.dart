@@ -1,4 +1,4 @@
-// D90 account_control_revision (server contract 7736318e): signed into new
+// account_control_revision: signed into new
 // mutations, taken from the applied own snapshot, exact stale handling.
 import 'dart:convert';
 import 'dart:async';
@@ -93,7 +93,7 @@ void main() {
   test(
     'value = the applied snapshot control revision (decimal string); never incremented',
     () async {
-      // D90: nothing applied = hold (null), never a default '0'.
+      // Nothing applied = hold (null), never a default '0'.
       expect(await gate.signingRevision(), isNull);
       await gate.acceptSnapshot(snap('9'));
       expect(await gate.signingRevision(), '9');

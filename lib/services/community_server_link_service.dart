@@ -75,19 +75,7 @@ class CommunityServerLinkService {
   );
 
   // 2026-09-27: 카카오 로그인은 필수(사용자 결정) — 폰에서 서버의 카카오 로그인을 푸는 기능은 쓰지 않는다(서버 경로 삭제).
-  // 서버의 카카오 로그아웃(신고 자료 삭제)은 서버 관리자 화면에서만 한다. 필요해지면 되살린다.
-  // static Future<CommunityServerResult> disconnect({
-  //   required String baseUrl,
-  //   required String apiKey,
-  //   http.Client? client,
-  // }) => _call(
-  //   baseUrl,
-  //   apiKey,
-  //   ServerContract.communityAuthDisconnectPath,
-  //   const <String, Object?>{},
-  //   client: client,
-  //   offlineMessage: '서버에 연결할 수 없어 연결을 해제하지 못했습니다.',
-  // );
+  // 서버의 카카오 로그아웃(신고 자료 삭제)은 서버 관리자 화면에서만 한다.
 
   /// Client 서버 게이트 조회 (`GET /api/v1/community/gate`).
   /// 403 `COMMUNITY_ONBOARDING_REQUIRED` 면 서버 연결 승인·설정 복구 UI만 보인다.
@@ -342,7 +330,7 @@ class CommunityServerCandidate {
   final bool isDifferentAccount;
 
   /// 서버에 저장된 신고 자료의 주인이 이 카카오 계정과 다르다(서버 status.candidate.is_different_data_owner).
-  /// 웹 관리자 화면(#cmOwnerWarn)과 같은 경고를 보여 준다(기술일지 D2-06).
+  /// 웹 관리자 화면(#cmOwnerWarn)과 같은 경고를 보여 준다.
   final bool isDifferentDataOwner;
   const CommunityServerCandidate({
     required this.requestId,
@@ -656,7 +644,7 @@ class CommunityGateLinkResult {
       if (e is Map && e['code'] is String) code = e['code'] as String;
       final m = json['message'];
       if (m is String) message = m;
-      // PC 라우트 오류는 문구를 `detail` 에 싣는다 — 없으면 그 문구를 쓴다(전엔 'HTTP 403' 같은 일반 문구만 보였다).
+      // 라우트 오류는 문구를 `detail` 에 싣는다 — 없으면 그 문구를 쓴다.
       final d = json['detail'];
       if (message == null && d is String && d.trim().isNotEmpty) message = d;
     }

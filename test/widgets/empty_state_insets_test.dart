@@ -1,5 +1,5 @@
-// SQ-U21: 목록 조회 오류가 빈 목록과 같은 문구로 보이고 재시도 버튼이 없었다 → 공용 SrEmptyState(오류 톤 + 다시 시도).
-// SQ-U26: 가장자리까지 그리는 설정에서 push 화면 마지막 항목이 3버튼 내비 아래로, 가로 모드 본문이 컷아웃 아래로 들어갔다.
+// 목록 조회 오류가 빈 목록과 같은 문구로 보이고 재시도 버튼이 없었다 → 공용 SrEmptyState(오류 톤 + 다시 시도).
+// 가장자리까지 그리는 설정에서 push 화면 마지막 항목이 3버튼 내비 아래로, 가로 모드 본문이 컷아웃 아래로 들어갔다.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

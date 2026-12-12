@@ -17,7 +17,7 @@ abstract final class MainTabs {
   static const managementWatchlist = 1;
 }
 
-/// 메인 화면 안에서 하단 탭을 바꾸고 그 탭의 하위 탭을 고르는 통로(SQ-U06).
+/// 메인 화면 안에서 하단 탭을 바꾸고 그 탭의 하위 탭을 고르는 통로.
 ///
 /// 하단 탭 화면을 `Navigator.push` 로 한 벌 더 띄우면 하단 내비게이션이 없고 하위 탭 상태도 따로 논다.
 /// 탭 화면은 [takeSubTab] 으로 자기 몫의 요청을 꺼내고, 이미 떠 있으면 알림을 받아 바로 반영한다.
@@ -57,7 +57,7 @@ class MainTabScope extends InheritedWidget {
       !identical(controller, oldWidget.controller);
 }
 
-/// 메인 하단 탭 화면의 Android 뒤로 가기(SQ-U05).
+/// 메인 하단 탭 화면의 Android 뒤로 가기.
 ///
 /// 순서: ① 보이는 탭의 다중 선택이 있으면 선택 취소만([SelectionBackScope]) ② 대시보드가 아니면 대시보드로
 /// ③ 대시보드에서 동기화 중이면 종료하지 않고 안내([SyncExitGuard]) ④ 그 밖에는 앱 종료.

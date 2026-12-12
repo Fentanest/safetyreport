@@ -1,4 +1,4 @@
-// D274-O3 fact sheet: what the T2 decision answers when the OWNER reader is NOT installed.
+// What the T2 decision answers when the OWNER reader is NOT installed.
 // Without `OwnerTransfer.reader` the native evidence carries `ownerCreationRecord`, `cRowMismatch` and
 // `personalAccountChange` as `unreadable` on every phone (TransferQuarantine.evidence `ownerRead`). The decision
 // itself is right to fail closed on unreadable input; these cases pin which phones that input closes sharing on.
@@ -36,7 +36,7 @@ TransferEvidence _withoutOwnerReader({
   ledger: ledger,
   cRowMismatch: TransferRead.unreadable,
   personalAccountChange: TransferRead.absent,
-  // R2 66d0ad7f: evidence carries no T4 value (contract E9-2), so no personalAccountChange argument.
+  // Evidence carries no T4 value, so no personalAccountChange argument.
   quarantine: TransferQuarantineState.none,
 );
 

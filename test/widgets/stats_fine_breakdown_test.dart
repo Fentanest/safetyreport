@@ -41,7 +41,7 @@ void main() {
       textScale: 2,
     );
     expect(errors, isEmpty, reason: describeErrors(errors));
-    // SQ-U22: 금액은 앱 공통 전체 쉼표 표기(이전 "12만원"·"5만원").
+    // 금액은 앱 공통 전체 쉼표 표기(이전 "12만원"·"5만원").
     expect(find.text('확정 120,000원 (1건)'), findsOneWidget);
     expect(find.text('금액 미확인 2건'), findsOneWidget);
     expect(find.text('50,000원 (1건)'), findsOneWidget);

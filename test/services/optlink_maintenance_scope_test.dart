@@ -1,5 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-// OPTLINK-BACKFILL-SCOPE: 개인 사진 저장은 공유 결과와 무관하게 확정된다.
+// 개인 사진 저장은 공유 결과와 무관하게 확정된다.
 //
 // 공유 쪽은 사진 채움 진입의 필수 인자(PhotoShareGate)로만 정해진다.
 // 공유 갱신 실패 → 공유 pending(intent)으로만 남고, 개인 사진 행을 되돌리지 않는다.

@@ -1,4 +1,3 @@
-// Reviewer(sol) b21-c97b3db0 test, brought in as a regression test (dart format; one adaptation marked below) (.team/reviews/b21-c97b3db0-evidence/).
 // ignore_for_file: depend_on_referenced_packages, implementation_imports, avoid_print, annotate_overrides, unnecessary_underscores, unnecessary_import, unnecessary_non_null_assertion
 import '../support/darwin_host_storage.dart';
 import 'dart:async';
@@ -115,7 +114,7 @@ void main() {
       await db.execute("ATTACH DATABASE '$aux' AS aux");
       await db.execute('PRAGMA busy_timeout=100');
       try {
-        // Adaptation (b21 fix round 1): the review's required behaviour is that a call with several
+        // The required behaviour is that a call with several
         // statements is not replayed and its failure goes back to the caller.
         await expectLater(
           db.execute(

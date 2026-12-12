@@ -219,7 +219,7 @@ void main() {
     FlutterError.onError = errors.add;
     try {
       final source = await _pump(tester, path!);
-      // 8b5716b2: 첫 조회는 전국(범위 없음), 지도가 붙은 첫 프레임 뒤 현재 영역으로 정확히 한 번 더 읽는다
+      // 첫 조회는 전국(범위 없음), 지도가 붙은 첫 프레임 뒤 현재 영역으로 정확히 한 번 더 읽는다
       // (기본 시험 report_map_screen_test '첫 진입은 제스처·위치 없이도 … 정확히 1회 더 한다'와 같은 기대).
       expect(
         source.requests.length,

@@ -85,7 +85,7 @@ void main() {
     central = 0;
     publishedDigests.clear();
     kakao = '910001';
-    // D213: readLocal이 fence·refresh에서 직접 주인을 읽으므로 guard 안
+    // readLocal이 fence·refresh에서 직접 주인을 읽으므로 guard 안
     // 호출을 허용한다. 커뮤니티 tx 안 쓰기는 여전히 금지한다(identity 스텁과
     // 같은 기준). 제품 기본값은 HTTP를 쓰지 않는 prefs 직접 확인이다.
     LocalDbService.currentKakaoId = () async {
@@ -188,7 +188,7 @@ void main() {
         : (jsonDecode(text) as Map).cast<String, dynamic>();
   }
 
-  // D213: revocation 모드에서는 원격 해제를 부르지 않으므로 release는 절대
+  // Revocation 모드에서는 원격 해제를 부르지 않으므로 release는 절대
   // 실행되지 않는다(central 0 고정). 호출됐다면 판정 배선이 잘못된 것이다.
   Future<bool> prepare({
     Future<bool> Function()? confirm,
@@ -611,7 +611,7 @@ void main() {
       LocalDbService.officialChangePendingKey,
       'true',
     );
-    // D213: 손상된 personal journal은 readLocal이 unreadable로 보고하고
+    // 손상된 personal journal은 readLocal이 unreadable로 보고하고
     // assessment가 unavailable으로 닫는다. fail-closed 거절이면 된다.
     await expectLater(prepare(), throwsA(isA<ForeignDatabaseException>()));
     expect(central, 0);
@@ -685,8 +685,8 @@ void main() {
   test(
     'foreign context swap after completion keeps personal recovery working',
     () async {
-      // D213: revocation 경로에서는 release를 부르지 않으므로 예전처럼 release
-      // 실패로 prepared에 멈추지 않는다. 끝난 변경 뒤 낯선 context가 와도
+      // Revocation 경로에서는 release를 부르지 않으므로 release 실패로
+      // prepared에 멈추지 않는다. 끝난 변경 뒤 낯선 context가 와도
       // 개인 회복(멱등 재진입)은 막지 않고, 공유 의무 기록은 pending으로 남긴다.
       expect(await prepare(), isTrue);
       await finished();
@@ -915,7 +915,7 @@ void main() {
     },
   );
 
-  // Regression derived from Astra's actual Provider/resetConfig probe. Both
+  // Regression derived from actual Provider/resetConfig probe. Both
   // first setup and repeated re-login must finish with a usable admission.
   for (final resetSettings in [true, false]) {
     test(
@@ -972,7 +972,7 @@ void main() {
           }
           expect(await digest(await LocalDbService.db), bDigest);
         };
-        // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+        // FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
         // 거절된다. B fence·자료는 그대로 보존된다. 통합 때 성공 경로로 되돌린다.
         Future<void> login() => provider.setStandaloneConfig(
           'account-c',
@@ -1026,7 +1026,7 @@ void main() {
       provider.releaseOfficialAccount = ({guard}) async {
         releases++;
       };
-      // D213: 확인 거절과 무관하게 판정기 미주입이 먼저 fail-closed로 거절한다.
+      // 확인 거절과 무관하게 판정기 미주입이 먼저 fail-closed로 거절한다.
       await expectLater(
         provider.setStandaloneConfig(
           'account-c',
@@ -1092,7 +1092,7 @@ void main() {
           await saved.close();
         }
       };
-      // D213: FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
+      // FLOW 호출부는 통합 전까지 reader를 넘기지 않으므로 fail-closed로
       // 거절된다. 가져온 B 자료·완료 fence는 그대로 보존된다. 통합 때 되돌린다.
       await expectLater(
         provider.setStandaloneConfig(

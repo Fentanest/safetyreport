@@ -1,4 +1,4 @@
-// D2-10: 커뮤니티 계정 응답을 읽는 클라이언트 규칙 — 서버 tests/test_community_client_rules.py·auth 와 같은
+// 커뮤니티 계정 응답을 읽는 클라이언트 규칙 — 서버 tests/test_community_client_rules.py·auth 와 같은
 // contracts/community-client(사본, MANIFEST 해시 확인)로 검사한다.
 import 'dart:convert';
 import 'dart:io';

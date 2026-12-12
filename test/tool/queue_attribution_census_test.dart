@@ -158,7 +158,7 @@ void main() {
       ['inactive', _fingerprint, _connection, 7, _dataset, _grant],
     );
 
-    // outbox classes
+    // Outbox classes
     _journal(db, 'current');
     _outbox(db, 'current');
     _journal(db, 'middleBlocked', epoch: 6);
@@ -171,7 +171,7 @@ void main() {
     _journal(db, 'dead');
     _outbox(db, 'dead', state: 'dead_letter');
 
-    // journal without outbox and without ACK
+    // Journal without outbox and without ACK
     _journal(db, 'unacked', epoch: 6);
     _journal(db, 'acked', ackStatus: 'accepted');
 

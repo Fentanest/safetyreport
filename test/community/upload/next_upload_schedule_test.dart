@@ -405,7 +405,7 @@ void main() {
       expect(blockingVsJob.reason, NextUploadWaitReason.cooldown);
       expect(blockingVsJob.due, cooldown10m);
 
-      // Past cooldown timestamp enforces D4 minCooldownDelay (60s).
+      // Past cooldown timestamp enforces minCooldownDelay (60s).
       final pastCooldown = decideNextUploadSchedule(
         now: base,
         outcome: 'cooldown',
@@ -462,7 +462,7 @@ void main() {
       expect(clampedByCloud.due, cloud30m);
       expect(clampedByCloud.delay, const Duration(minutes: 30));
 
-      // Past, equal, or null ordinaryDue falls back to D4 minCooldownDelay (60s).
+      // Past, equal, or null ordinaryDue falls back to minCooldownDelay (60s).
       for (final fallbackDue in <DateTime?>[overdue, base, null]) {
         final schedule = decideNextUploadSchedule(
           now: base,
@@ -1325,7 +1325,7 @@ void main() {
       );
 
       // iOS throws UnsupportedError with zero native scheduleWork calls;
-      // foreground CommunityUploadController remains the active scheduler.
+      // Foreground CommunityUploadController remains the active scheduler.
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       channelCalls.clear();
       await expectLater(

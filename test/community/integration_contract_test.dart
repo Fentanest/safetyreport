@@ -3,7 +3,7 @@ import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'sharing_fixture.dart';
-// 통합 검수(2026-09-26)에서 추가: 병렬 작업 사이에 비어 있던 계약 검사.
+// 병렬 작업 사이에 비어 있던 계약 검사.
 // - observations.json 의 event_decisions 7건(2026-09-28: status_correction 발급 중단, server_completed 합성 없음)
 // - manifest 요청·응답 계약(POST 본문, 형식 검증, total·중복·dataset/epoch·토큰 규칙) — PC 와 같은 규칙
 // - 게이트: writer 충돌·공식 계정 없음이면 업로드 context 를 켜지 않고, 연결 비밀은 암호학적 난수
@@ -479,7 +479,7 @@ void main() {
     test(
       'center deleted but local confirm failed (local_pending): marker, notice, message, zero sends, re-request',
       () async {
-        // Sol 4차 1: 실제 게이트·community.db·업로더로 확인한다. 중앙은 성공, 로컬 확정만 실패.
+        // 실제 게이트·community.db·업로더로 확인한다. 중앙은 성공, 로컬 확정만 실패.
         final server = FakeAccountServer();
         final g = gateWith(server);
         expect((await g.refreshNow()).canEnter, isTrue);
@@ -516,7 +516,7 @@ void main() {
         final cleaned = await g.handleContributionsDeleted();
         expect(cleaned, isFalse, reason: 'prepared 표시가 남아 있으면 정리 완료로 보고하지 않는다');
         expect(await states(), ['prepared']);
-        // D309 후속: 서버에서는 지웠고 폰 정리만 남은 경우 — 원래 두 문장 + 지도 탭 버튼을 가리킨다.
+        // 후속: 서버에서는 지웠고 폰 정리만 남은 경우 — 원래 두 문장 + 지도 탭 버튼을 가리킨다.
         expect(g.notice, deletionCleanupNoticeText);
         expect(
           g.notice,
@@ -548,7 +548,7 @@ void main() {
           openStore: () async => store,
         );
         // 삭제 대기와 다른 막음(업로드 일시 중지)이 겹치면: 업로드 실행이 삭제 대기를 먼저
-        // 보고 멈추므로 결과는 삭제 대기이고, "지금 공유" 글은 승인 문구 첫 문장이다(D309 후속).
+        // 보고 멈추므로 결과는 삭제 대기이고, "지금 공유" 글은 승인 문구 첫 문장이다.
         await store.setMeta(UploadPause.metaKey, jsonEncode({'paused': true}));
         final run = await uploader.requestCommunityUpload('manual');
         expect(

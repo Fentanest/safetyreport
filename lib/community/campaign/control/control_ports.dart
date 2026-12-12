@@ -20,7 +20,7 @@ abstract interface class CampaignRequestPort {
   Future<ControlV2Result> executeRequest(ControlRequestIntent request);
 }
 
-/// 프로세스 수명 전체 exclusive lock (원문 §1.1). 해제는 프로세스 종료뿐이다.
+/// 프로세스 수명 전체 exclusive lock (원문). 해제는 프로세스 종료뿐이다.
 abstract class ProcessLifeLock {
   /// 획득했으면 true. 실패/불명은 false (우회 초기화 금지).
   Future<bool> tryAcquire();

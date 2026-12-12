@@ -2,12 +2,12 @@ import 'original_observation_scope.dart';
 import 'dart:convert';
 import 'raw_ingest.dart';
 import 'raw_capture_source.dart';
-// reshare 후보 (observation.md 4절).
+// reshare 후보 (observation.md).
 //
 // reshare: 재동의·writer 전환 뒤 사용자가 지도 탭에서 명시적으로 요청할 때만.
 // 신고별 최신 journal 행의 payload·captured_at 을 그대로 두고
 // 새 event_id·새 source_revision·현재 grant/connection/epoch 로 발급한다.
-// D528·D542: 완료 여부(eligible)는 보지 않고 최신 행을 쓴다.
+// 완료 여부(eligible)는 보지 않고 최신 행을 쓴다.
 import 'package:sqflite/sqflite.dart';
 
 import '../community_store.dart';
@@ -73,7 +73,7 @@ Future<void> verifyReshareSourceGrants(
 
 /// reshare 후보 수 (현 계정의 최신 journal 행이 차단되지 않은 신고).
 /// 2026-09-28 계정 규칙: 타 계정 행은 후보가 아니며 현 연결로 rebind하지 않는다(PC와 같음).
-/// D528·D542(이슈 156): 「신고별 최신 행」 기준이다. 완료→취하/처리중으로 바뀐 신고도
+/// 「신고별 최신 행」 기준이다. 완료→취하/처리중으로 바뀐 신고도
 /// 최신(비완료) 행을 재공유하며, 구 완료 행을 되살리지 않는다(결함 A 원천 차단).
 Future<int> reshareCandidates({CommunityStore? store}) async {
   final s = store ?? await CommunityStore.open();
@@ -130,7 +130,7 @@ Future<String?> issueReshare(
     }
     final context = contextRows.first;
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
-    // 현 계정의 최신 행만 재발급한다(타 계정 행 rebind 금지). D528: 완료 여부는 보지 않는다.
+    // 현 계정의 최신 행만 재발급한다(타 계정 행 rebind 금지). 완료 여부는 보지 않는다.
     // `unconfigured` 는 활성 설정 이전의 증거 행이므로 새 행으로 복사하지 않는다(b47).
     final journals = await tx.rawQuery(
       'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? '
@@ -178,7 +178,7 @@ Future<String?> issueReshare(
       'payload_json': journal['payload_json'],
       'payload_sha256': journal['payload_sha256'],
       // 최신 행의 적격 메타를 그대로 승계한다(완료→취하 행이 구 완료 행의 eligible=1
-      // 을 되살리지 않게 한다, 이슈 156 결함 A).
+      // 을 되살리지 않게 한다, 결함 A).
       'eligible': journal['eligible'],
       'contributor_fingerprint': context['contributor_fingerprint'],
       'connection_id': context['connection_id'],

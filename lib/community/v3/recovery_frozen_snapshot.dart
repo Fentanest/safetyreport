@@ -1,4 +1,4 @@
-// optlink-4.3 2414d5c8 (4.2 c5ec3cb1, 4.1 2e137089, 4 3386e34d), R4/R6. Transport evidence only, never a recovery grant.
+// 2414d5c8 (4.2 c5ec3cb1, 4.1 2e137089, 4 3386e34d). Transport evidence only, never a recovery grant.
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -909,7 +909,7 @@ class _FrozenInspector {
   }
 
   Future<void> captureUseHistory() async {
-    // optlink-4.3: actual processing rows are positive even WITHOUT any signed
+    // actual processing rows are positive even WITHOUT any signed
     // request. Presence is separate from F: cursor/sweep progress may continue.
     final fields = <String, List<String>>{
       'v3_source_cursor': ['scope', 'after_id', 'upper_id', 'complete'],

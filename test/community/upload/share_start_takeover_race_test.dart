@@ -231,7 +231,7 @@ void main() {
         shareUploadService: uploads,
       );
 
-      // Recovery opens the D206 job first; its real _run enters collect and holds personal_sync.
+      // Recovery opens the job first; its real _run enters collect and holds personal_sync.
       await SharingRecovery.recoverFirstJob(
         gate: gate,
         store: store,

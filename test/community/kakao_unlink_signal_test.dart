@@ -1,4 +1,4 @@
-// D290·D296·D298: 카카오 끊김 신호를 앱이 묻고 적용하는 흐름.
+// 카카오 끊김 신호를 앱이 묻고 적용하는 흐름.
 // 실제: CommunityAuthService(가짜 HTTP)·CommunityGate·CommunityStore·개인 DB·보안 저장소 mock.
 // 가짜: Supabase auth HTTP, community-account HTTP(FakeAccountServer), 신호 함수 응답.
 // 값은 모두 합성 값이다(회원번호·토큰·계정 id·연결 비밀).

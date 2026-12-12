@@ -1,7 +1,7 @@
-// 서버 스키마 6 .db 파일(core/database/models.py 와 같은 열, 2026-10-11 재설계)을 만든다.
+// 서버 스키마 6.db 파일(core/database/models.py 와 같은 열, 2026-10-11 재설계)을 만든다.
 // 옛 mysafety + mysafetymerge_* 구조는 더 받지 않는다 — 가져오기는 정확히 같은 버전만 받는다
 // (test/storage/server_import_test.dart 의 "server DB of schema N is refused" 가 그 거절을 본다).
-// 이 파일은 "지금 서버가 주는 .db" 를 만들어 가져오기 변환 규칙을 시험한다.
+// 이 파일은 "지금 서버가 주는.db" 를 만들어 가져오기 변환 규칙을 시험한다.
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 

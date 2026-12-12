@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/app_storage_scope.dart';
 
 // A1-2: v3 라우팅은 서버 광고 기반 resolveV3Activation으로만 한다.
-// staging 전용 진입(비밀번호 로그인·합성 seed·저장소 namespace)은 그대로 둔다.
+// Staging 전용 진입(비밀번호 로그인·합성 seed·저장소 namespace)은 그대로 둔다.
 void main() {
   test('test env is unflavored and staging sources stay gated', () {
     expect(isStagingBuild, isFalse);
@@ -28,7 +28,7 @@ void main() {
         final text = entity.readAsStringSync();
         if (text.contains('V3AppRuntime')) hits.add(entity.path);
       }
-      // 참조는 v3 lane·업로더·동의 proof 경로로 한정된다(M1b: 온보딩 staging 분기 해소).
+      // 참조는 v3 lane·업로더·동의 proof 경로로 한정된다.
       // campaign/challenge adapter는 V3AppRuntime을 직접 참조하지 않고 run_identity 경유.
       // 공유 설정 화면은 지도 공유 동의의 새 진입으로 같은 proof 경로를 쓴다.
       expect(hits.map((p) => p.replaceAll('\\', '/')).toSet(), {
@@ -53,9 +53,9 @@ void main() {
     },
   );
 
-  // The M1b half "campaign/challenge are production-allowed" referred to the
-  // campaign/challenge products retired by D185 and physically removed with
-  // their 56 files (d47c6341); their absence is asserted by
+  // The half "campaign/challenge are production-allowed" referred to the
+  // campaign/challenge products retired by and physically removed with
+  // their 56 files; their absence is asserted by
   // retired_product_graph_test 'retired 56 files are absent'. The live
   // requirement here is that staging-only code stays gated.
   test('staging-only modules stay gated (M1b)', () {

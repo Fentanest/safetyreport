@@ -442,7 +442,7 @@ void main() {
             : re.indexWhere((r) => r['reupload_id'] == afterReuploadId) + 1;
         final chunk = re.skip(start).take(100).toList();
         final more = start + chunk.length < re.length;
-        // Exact cursor rule in server 91207879 SQL: while EITHER list has more,
+        // Exact cursor rule in server SQL: while EITHER list has more,
         // return each list's last row id or its incoming cursor, even if that
         // list is exhausted. One cursor can stay put while the other advances.
         final p = c.page(

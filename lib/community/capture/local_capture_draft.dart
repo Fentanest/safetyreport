@@ -11,14 +11,14 @@ import 'raw_capture_source.dart';
 /// Per-response LOCAL provenance. None means private save only, not sharing
 /// success. A known scope must be read BEFORE the government request starts.
 ///
-/// 공유 쪽이 "정해졌는가"를 구분한다(D235):
+/// 공유 쪽이 "정해졌는가"를 구분한다:
 /// - [LocalCaptureDraft.none]: 연동 안 함이 원 결정으로 정해졌다(로컬 선택 기록 없음,
 ///   폰에 최종 동의 근거 없음, 철회). 공유 재시도 의도를 지워도 된다.
 /// - [LocalCaptureDraft.undetermined]: 정해지지 않았다(호출자가 이유를 갖고 개인만 돌리기로
 ///   한 실행 — [PersonalOnlyCapture], 로컬 선택 기록 읽기 실패). 개인 저장은 하되 공유 재시도 의도를
-///   남긴다. 연동 여부를 추정하지 않는다(D225).
+///   남긴다. 연동 여부를 추정하지 않는다.
 /// 동의 근거(origin) 자체를 읽지 못하면 지금처럼 가져오기 전에 오류로 멈춘다.
-/// 저장 범위 검사가 공유를 멈춘 이유가 원 결정(원 근거의 철회·교체)인가(D235).
+/// 저장 범위 검사가 공유를 멈춘 이유가 원 결정(원 근거의 철회·교체)인가.
 /// 소유 보류(`ownership_blocked`)·남은 연결값 모순(`context_mismatch`)은 보류다.
 bool revocationSettlesSharing(LocalDraftRevoked error) =>
     error.reason == 'sharing_changed';
@@ -56,7 +56,7 @@ class LocalCaptureDraft {
     try {
       mayQuery = await sharing.mayQueryServer();
     } catch (_) {
-      // 로컬 선택 기록조차 읽지 못했다: 연동 안 함으로 추정하지 않는다(D235).
+      // 로컬 선택 기록조차 읽지 못했다: 연동 안 함으로 추정하지 않는다.
       return const LocalCaptureDraft.undetermined();
     }
     if (!mayQuery) return const LocalCaptureDraft.none();

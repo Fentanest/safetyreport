@@ -15,7 +15,7 @@ abstract class EditorRepository {
     Map<String, dynamic> values,
   );
 
-  /// 사용자가 고친 필드와 그 필드의 안전신문고 원본 값(저장 계층 재설계 R4). 고친 필드가 없으면 빈 맵.
+  /// 사용자가 고친 필드와 그 필드의 안전신문고 원본 값. 고친 필드가 없으면 빈 맵.
   Future<Map<String, String?>> getSiteValuesOfEditedFields(
     String category,
     String recordId,

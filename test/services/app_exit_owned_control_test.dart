@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 6 (optlink-4.8): the app closing itself disposes its engine only after the original owned
+// (optlink-4.8): the app closing itself disposes its engine only after the original owned
 // control cleanup ACTUALLY completed; "정리 중" is shown meanwhile, and a blocked cleanup keeps the app open
 // (time never turns it into done). Kept apart from app_exit_test.dart so it does not import the gate.
 import 'dart:async';
@@ -115,7 +115,7 @@ void main() {
     },
   );
 
-  // Review P3-2 / round-2 P1: the blocked notice never traps the user, and "계속 쓰기" really cancels the exit.
+  // The blocked notice never traps the user, and "계속 쓰기" really cancels the exit.
   // The fake has the PRODUCTION meaning: one shared operation, each waiting flow listens to its stages, and
   // `done` completes only on actual completion (it never answers false while blocked).
   group('blocked notice actions over the real operation semantics', () {

@@ -1,5 +1,5 @@
 // 미공유 홈 진입 라우팅: `SafetyReportApp` → `_buildHome`의 미공유 분기가
-// `UnsharedRebuildFlow`로 가는지(수리 `a56823b3`)를 실제 앱 경로로 지킨다.
+// `UnsharedRebuildFlow`로 가는지를 실제 앱 경로로 지킨다.
 // `UnsharedRebuildFlow`를 직접 띄우는 시험과 달리, 이 분기를
 // `return const MainNavigationScreen();` 으로 되돌리면 안내 시험이 실패한다.
 import 'dart:io';

@@ -1,10 +1,10 @@
-// Astra 교차 확인(배포 전) 모바일 결함 3건 재현 — 실제 경로, 실DB, skip·완화 없음.
+// (배포 전) 모바일 결함 3건 재현 — 실제 경로, 실DB, skip·완화 없음.
 //
-// M3 커서 앞 일시 실패: `cursor=A, attempts={A:1}, holds=[]` 로 재개하면 A 를 다시
+// 커서 앞 일시 실패: `cursor=A, attempts={A:1}, holds=[]` 로 재개하면 A 를 다시
 //   시도한다. 계속 실패하면 done 이 아니라 partial(보류 A)로 끝난다.
-// M4 완료 배출: 정상 완료 때 대기 작업 훅이 돌 때는 처리 중 영속 표시가 이미 지워져
+// 완료 배출: 정상 완료 때 대기 작업 훅이 돌 때는 처리 중 영속 표시가 이미 지워져
 //   있다(넘김 큐 배출이 자기 표시에 막히지 않음).
-// M5 재시도 시각: 보류가 남고 `next_retry_at` 이 아직이면 기동·가져오기 경로가 바로
+// 재시도 시각: 보류가 남고 `next_retry_at` 이 아직이면 기동·가져오기 경로가 바로
 //   돌지 않는다. 동기화 성공 wake(ignoreBackoff)는 바로 돈다.
 import 'dart:async';
 import 'dart:io';
@@ -380,8 +380,8 @@ void main() {
     // 시험은 fetch 주입점으로 같은 경로를 탄다.
     DbOptimize.fetchDetailForTest = (rid) async => spy(rid);
     await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
-    // wake 가 시작한 실행에 합류해 그 끝을 기다린다(예전: 50ms x 100회 = 5초 예산 폴링).
-    // wake 가 실행을 시작하지 않았으면 이 호출은 새 판단이 되고, 재시도 시각 전이라 가져오지 않는다 —
+    // Wake 가 시작한 실행에 합류해 그 끝을 기다린다(50ms x 100회 = 5초 예산 폴링).
+    // Wake 가 실행을 시작하지 않았으면 이 호출은 새 판단이 되고, 재시도 시각 전이라 가져오지 않는다 —
     // 아래 값 단언에서 떨어진다.
     await DbOptimize.maybeStart(
       sharing: personalOnlyInTest,

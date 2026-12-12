@@ -1,4 +1,4 @@
-// SQ-U04(하위 탭 막대): 360dp 폭에서 글자 1.0·1.3·2.0배일 때 하위 탭 이름이 잘리거나 넘치지 않는다.
+// 360dp 폭에서 글자 1.0·1.3·2.0배일 때 하위 탭 이름이 잘리거나 넘치지 않는다.
 // 탭 수·순서는 그대로이고, 다 들어가지 않으면 가로 스크롤 탭으로 바뀐다.
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -117,7 +117,7 @@ Future<List<FlutterErrorDetails>> _pump(
   return errors;
 }
 
-/// 탭 막대 코드에서 난 오류만 고른다. 본문 넘침(목록 카드 등)은 다른 항목(SQ-U04 대시보드·U19 등)에서 다룬다.
+/// 탭 막대 코드에서 난 오류만 고른다. 본문 넘침(목록 카드 등)은 다른 항목에서 다룬다.
 List<FlutterErrorDetails> _tabBarErrors(List<FlutterErrorDetails> errors) =>
     errors.where((e) => e.toString().contains('sr_tab_bar.dart')).toList();
 

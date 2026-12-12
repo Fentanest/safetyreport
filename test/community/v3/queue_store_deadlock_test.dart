@@ -8,7 +8,7 @@ import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'upload_test.dart' as fixture;
 
-// P1-1: queue 트랜잭션 안의 fence가 store.db를 트랜잭션 밖에서 읽으면
+// Queue 트랜잭션 안의 fence가 store.db를 트랜잭션 밖에서 읽으면
 // sqflite가 교착한다. 실제 CommunityStore + 실제 트랜잭션으로 재현한다.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -105,12 +105,12 @@ void main() {
           source: flaky(),
           queue: queue,
         ).timeout(const Duration(seconds: 15));
-    // run 1: 0001은 재시도 예약, 0002~0005가 나간다.
+    // Run 1: 0001은 재시도 예약, 0002~0005가 나간다.
     var drain = await collect();
     expect(drain.inputs.map((i) => i['source_report_id']),
         ['0002', '0003', '0004', '0005']);
     expect(await queue.acknowledge(drain.deliveredIds), 4);
-    // run 2: 0001은 backoff라 건너뛰고, 새 pass가 시작된다.
+    // Run 2: 0001은 backoff라 건너뛰고, 새 pass가 시작된다.
     drain = await collect();
     expect(drain.inputs, isEmpty);
     // 새 신고가 들어오면 다음 수집에서 전송된다(큐 정지 없음).
@@ -151,7 +151,7 @@ void main() {
     await queue.initialize();
     // capture는 size 20으로 찾는다.
     expect(await queue.captureNext(shifting()), 2);
-    // drain 때는 0001이 바뀌어 있다 → 즉시 superseded, 보내지 않는다.
+    // Drain 때는 0001이 바뀌어 있다 → 즉시 superseded, 보내지 않는다.
     secondCall = true;
     final drain = await collectV3OutboxInputs(
       source: shifting(),

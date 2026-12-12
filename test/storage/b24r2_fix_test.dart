@@ -1,7 +1,7 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-3·B2-4 integrated review fix (Reviewer(sol) b24-62b8e296): the edges around the five P2 fixes.
+// The edges around the five fixes.
 // - A raw guard native never granted frees the helper's worker record (only a failed release keeps it).
-// - P10c: an owner helper's port is published only once ready; callers share one creation result.
+// - An owner helper's port is published only once ready; callers share one creation result.
 // - ensureCurrent: a factory without an owner helper keeps the plain guard; an owner helper whose watch was
 //   refused fails the first ordinary open's guard instead of issuing one without a reservation.
 import '../support/darwin_host_storage.dart';
@@ -170,7 +170,7 @@ void main() {
       expect(r[3], isTrue, reason: 'the next open tries again');
       expect(r[4], isTrue);
     } finally {
-      // Its creator (the Isolate.run isolate) has ended: on host the helper retires by itself (P9) once it
+      // Its creator (the Isolate.run isolate) has ended: on host the helper retires by itself once it
       // handed its (empty) evidence over, so it may already be gone here.
       final p = OrphanDbRecovery.lookupHelper(owner);
       if (p != null &&
@@ -189,7 +189,7 @@ void main() {
             ..kill(priority: Isolate.beforeNextEvent);
           await done.first.timeout(const Duration(seconds: 3));
         } on TimeoutException {
-          // ended on its own meanwhile
+          // Ended on its own meanwhile
         } finally {
           done.close();
         }
@@ -300,7 +300,7 @@ void main() {
               ..kill(priority: Isolate.beforeNextEvent);
             await done.first.timeout(const Duration(seconds: 3));
           } on TimeoutException {
-            // ended on its own meanwhile
+            // Ended on its own meanwhile
           } finally {
             done.close();
           }

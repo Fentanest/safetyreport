@@ -1,4 +1,4 @@
-// OPTLINK-CONTROL-CLEANUP: 없앤 캠페인·재조회 검사 제품 파일 56개가 돌아오지 않았는지,
+// 없앤 캠페인·재조회 검사 제품 파일 56개가 돌아오지 않았는지,
 // 남은 production 코드가 그것들을 import·등록·MethodChannel·Worker dispatch으로
 // 참조하지 않는지 단언한다. 다른 갈래 소유 파일의 미정리 참조는 아래 알려진 경계와
 // 정확히 일치할 때만 허용하고, 목록에 없는 새 참조가 생기면 실패한다.
@@ -7,7 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// 설계 부록 A "지움 55" + Astra 확인 §1 정정(slice_units 전부 제거) = 56개.
+/// 설계 부록 A "지움 55" + 확인 §1 정정(slice_units 전부 제거) = 56개.
 /// lib/ 상대 경로.
 const List<String> retiredProductFiles = <String>[
   'community/campaign/campaign_codec.dart',

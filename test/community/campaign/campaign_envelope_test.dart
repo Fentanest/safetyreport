@@ -1,4 +1,4 @@
-// M1c item1: envelope purpose=campaign + generation + manifest_version.
+// Envelope purpose=campaign + generation + manifest_version.
 // 일반 업로드는 그대로 purpose=upload·둘 다 null이다 (회귀 0).
 import 'dart:convert';
 import 'dart:io';

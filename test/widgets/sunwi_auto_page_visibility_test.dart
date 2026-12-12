@@ -1,4 +1,4 @@
-// SQ-P10 — 전국 신고현황 자동 넘김(5초)은 화면이 안 보이면(숨은 탭 TickerMode off, 앱 백그라운드) 멈춘다.
+// — 전국 신고현황 자동 넘김(5초)은 화면이 안 보이면(숨은 탭 TickerMode off, 앱 백그라운드) 멈춘다.
 import 'dart:async';
 
 import 'package:flutter/material.dart';

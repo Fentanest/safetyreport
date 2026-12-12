@@ -1,6 +1,6 @@
 // 공유 저장소의 최초 생성 기록(creation receipt).
 //
-// 계약 optlink-4 R1: 모든 실제 생성 경로(연동 선택 전의 main·runPersonal 포함)는
+// 계약: 모든 실제 생성 경로(연동 선택 전의 main·runPersonal 포함)는
 // 하나의 공통 creator 경계를 지나 "이 저장소를 누가·어느 작업으로 처음 만들었는가"의
 // 원 기록을 남긴다. 이 파일은 CommunityStore의 part이며 OWNER만 고친다.
 //
@@ -11,7 +11,7 @@
 //   시도하면 먼저 커밋된 쪽이 남는다.
 // - receipt 없음(absent)은 "이번 creator 버전 이전 파일"의 증거 후보이지,
 //   손상·읽기 실패(unreadable)와 같은 값이 아니다. 읽지 못한 것을 없음으로
-//   치환하지 않는다(D225).
+//   치환하지 않는다.
 part of 'community_store.dart';
 
 /// 저장소를 처음 만드는 주체·작업의 기술자.
@@ -41,7 +41,7 @@ final class CommunityCreation {
 /// `meta.creation_receipt`에 남는 원 기록 1행의 JSON 모양.
 ///
 /// v1(legacy, 읽기 전용 history): creator/operation/created_at.
-/// v2(원 생성 write-ahead 짝, 계약 CREATION-SCOPE §3): descriptive 필드를
+/// v2(원 생성 write-ahead 짝, 계약): descriptive 필드를
 /// 유지하고 creationOperationId·installationId·dbUuid·logicalStore·phase·
 /// revision·activation을 더한다. v2는 고정 키 집합만(unknown/extra 거절).
 final class CommunityCreationReceipt {
@@ -185,7 +185,7 @@ final class CommunityCreationReceipt {
 /// genesis 트랜잭션 안에서 호출한다. 이미 receipt가 있으면 손대지 않는다.
 ///
 /// v2만 민팅한다(v1은 history로만 읽는다). record가 있어야 민팅한다:
-/// 없던 파일의 첫 genesis면 Opus open 경로의 ensureForOpen이 record를 먼저
+/// 없던 파일의 첫 genesis면 open 경로의 ensureForOpen이 record를 먼저
 /// 두었고, 있던 파일의 중단된 genesis면 record를 재사용한다. record가
 /// 없으면(legacy·unknown) 민팅하지 않는다 — 사후 부착 금지.
 /// genesis receipt v2를 민팅한다. 실제로 기록했을 때만 true.
@@ -210,7 +210,7 @@ Future<bool> writeCreationReceiptOnce(
 }
 
 /// record에서 읽은 genesis binding(op+D)으로 v2를 민팅한다.
-/// UUID D와 receipt는 같은 트랜잭션에서 커밋한다(계약 §3).
+/// UUID D와 receipt는 같은 트랜잭션에서 커밋한다(계약).
 Future<void> _insertV2(
   Transaction tx,
   CommunityCreation creation,
@@ -218,7 +218,7 @@ Future<void> _insertV2(
   String logicalStore,
 ) async {
   final canonical = await CreationScopeRecord.canonicalize(logicalStore);
-  // D is the bound DB UUID, meta.db_incarnation (CREATION-SCOPE :203), committed with the receipt in this
+  // D is the bound DB UUID, meta.db_incarnation, committed with the receipt in this
   // same genesis transaction (:125). The bootstrap's ensureDbIncarnation then returns it instead of minting
   // another UUID. Genesis runs only for a new file with its creation record, so an existing incarnation here
   // is never overwritten: the same D is accepted, a different one refuses the genesis.
@@ -241,7 +241,7 @@ Future<void> _insertV2(
       'operation': creation.operation,
       'created_at': isoUtc(DateTime.now()),
       'creationOperationId': binding.creationOperationId,
-      // record에 쓴 설치 ID 그대로(원천 하나 — 포트를 다시 읽지 않는다, CREATION-SCOPE B행·F1).
+      // record에 쓴 설치 ID 그대로(원천 하나 — 포트를 다시 읽지 않는다, B행·F1).
       'installationId': binding.installationId,
       'dbUuid': binding.dbUuid,
       'logicalStore': canonical,

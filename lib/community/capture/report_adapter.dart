@@ -1,4 +1,4 @@
-// Report → capture 어댑터 입력 (observation.md 2절 모바일 열).
+// Report → capture 어댑터 입력 (observation.md 모바일 열).
 //
 // progressStatus = 상세의 C_NOW 라벨(`report.result`, detail_status 기록용).
 // 좌표는 파싱한 공식 상세 응답에서 온다. 지도 wire source 값은 기존 계약을 유지한다.

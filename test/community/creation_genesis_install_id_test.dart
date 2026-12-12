@@ -1,4 +1,4 @@
-// CREATION-SCOPE B row·F1: a new genesis allocates or reuses the installation ID and writes the record and the SQL
+// CREATION-SCOPE B row·: a new genesis allocates or reuses the installation ID and writes the record and the SQL
 // v2 receipt with that ID Present. Before the fix ensureForOpen wrote the record without an ID and _insertV2 read
 // the ID with the read-only inspect, writing null when it was Absent — a phone whose shared store was created
 // before any installation ID existed got a receipt with a null ID (unreadable at every later judgment).

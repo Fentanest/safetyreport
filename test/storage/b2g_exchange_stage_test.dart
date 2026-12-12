@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 gate item 10 (Reviewer(sol) b24 재검수 296f72f4, Astra 7절 10): an engine ends at each stage of a DB
+// an engine ends at each stage of a DB
 // exchange — the source/destination snapshot copy, an ATTACH copy, the published journal's 'prepared' and
 // 'publishing' stages before and after the file rename (with a borrowed handle open in the exchange scope)
 // — and with a handle whose close fails.

@@ -1,4 +1,4 @@
-// Q4 (issue 128): one receipts answer stores all rows that validate in ONE
+// One receipts answer stores all rows that validate in ONE
 // write transaction, while a row the server contradicts still commits the
 // rows before it and raises the same error (C3). These tests pin the
 // transaction count, the prefix commit, inactive routing and the DB-exception

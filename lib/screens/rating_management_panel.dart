@@ -20,7 +20,7 @@ import '../widgets/sr_snack_bar.dart';
 import '../theme/sr_tokens.dart';
 import 'settings_screen.dart';
 
-/// 별점 탭의 상세 검색(별점 상태 조건은 빼고 연다). 신고관리 앱바의 검색/필터 아이콘이 부른다(SQ-U16).
+/// 별점 탭의 상세 검색(별점 상태 조건은 빼고 연다). 신고관리 앱바의 검색/필터 아이콘이 부른다.
 void openRatingFilterSheet(BuildContext context) {
   showSearchFilterSheet(
     context,
@@ -174,7 +174,7 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
 
   @override
   Widget build(BuildContext context) {
-    // 두 모드 모두 페이지 목록(LocalPagedReportList)을 쓴다. 조건·모드만 구독한다(SQ-P07).
+    // 두 모드 모두 페이지 목록(LocalPagedReportList)을 쓴다. 조건·모드만 구독한다.
     context.select<ReportProvider, Object>((p) => (p.filter, p.appMode));
     final provider = context.read<ReportProvider>();
     final effectiveFilter = provider.filter.withoutRatingStateFilters();
@@ -358,7 +358,7 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
       return const Center(child: CircularProgressIndicator());
     }
     if (reports.isEmpty) {
-      // 공용 빈/오류 상태(SQ-U21).
+      // 공용 빈/오류 상태.
       return RefreshIndicator(
         onRefresh: _refreshReports,
         child: provider.errorMessage != null
@@ -440,7 +440,7 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
     };
     if (label.isEmpty) return null;
 
-    // 분류색은 통계 화면과 같은 토큰(SrColors.category, 2026-10-11 5분류, SQ-U23).
+    // 분류색은 통계 화면과 같은 토큰(SrColors.category, 2026-10-11 5분류).
     final tone = context.toneOf(context.sr.category(category));
 
     return Container(

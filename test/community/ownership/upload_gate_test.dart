@@ -28,7 +28,7 @@ void main() {
   late CommunityStore store;
   late auth.AuthSessionIdentity? identity;
   late OwnershipUploadGate gate;
-  // D95: a body is sent only against an applied complete snapshot whose control
+  // a body is sent only against an applied complete snapshot whose control
   // equals the body's account_control_revision (fixture seeding, no assertion).
   Future<void> applied(String rev) async => gate.acceptSnapshot(
     OwnershipSnapshot('1', allowed(rev), const [], const []),

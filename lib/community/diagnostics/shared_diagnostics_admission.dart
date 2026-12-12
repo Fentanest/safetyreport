@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import '../sharing/sharing_status.dart';
 
-/// D204: the phone's sharing decision is made by Dart first; native never
+/// The phone's sharing decision is made by Dart first; native never
 /// decides it. This helper admits a diagnostics reservation only after the
 /// caller's sharing check passes, then asks native for budget once.
 ///
@@ -10,7 +10,7 @@ import '../sharing/sharing_status.dart';
 /// `admitDiagnostics`, args null, reply `{admitted: bool}`. The
 /// `sharing`/`purpose`/`now` parameters are never sent.
 ///
-/// D225: [checkSharing] is the same FLOW service's `check` tear-off.
+/// [checkSharing] is the same FLOW service's `check` tear-off.
 /// Unknown is separate from inactive: it creates no native call and grants no
 /// admission, while preserving a distinct result for the next normal wake.
 /// Exceptions retain their original object. Only exact native bool replies are

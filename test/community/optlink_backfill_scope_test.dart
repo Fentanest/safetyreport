@@ -1,4 +1,4 @@
-// OPTLINK-BACKFILL-SCOPE: 옛 원문을 새 동의 grant로 올리는 보충 경로 차단.
+// 옛 원문을 새 동의 grant로 올리는 보충 경로 차단.
 //
 // 공유 판정(SharingStatusService)은 모든 진입의 필수 인자다. 판정·읽기 실패는
 // 실패로 닫는다(보충하지 않음, 연동 안 함으로 바꾸지 않음).
@@ -133,7 +133,7 @@ Future<LocalCaptureOrigin> _originWithLocal(
   dbIncarnation: _kDb,
 );
 
-/// fine 재전송용: 추정 없는 옛 journal + report_latest (grant·owner 지정 가능).
+/// Fine 재전송용: 추정 없는 옛 journal + report_latest (grant·owner 지정 가능).
 Future<void> _seedOldJournal(
   CommunityStore store,
   String id, {
@@ -565,7 +565,7 @@ void main() {
       await _seedRaw('R1');
       await seedEvidence('R1');
       RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
-      // 공식 목록 한 쪽(답변 완료 신고 R1). 네트워크는 쓰지 않는다.
+      // 공식 목록 한 쪽. 네트워크는 쓰지 않는다.
       StandaloneApiService.listForTest = (_, _) async => {
         'totalCnt': 1,
         'result': [
@@ -678,7 +678,7 @@ void main() {
       );
     });
 
-    // P3(검수 1회차): 보류만 남은 run의 깨우기 예약이 실패하면 삼키지 않는다.
+    // 보류만 남은 run의 깨우기 예약이 실패하면 삼키지 않는다.
     // 원래 오류를 진단 기록(닫힌 오류 종류)에 남기고 run의 실패로 호출자에게 낸다.
     // 대조: 예약이 되면 같은 상태에서 run은 'holds'를 돌려주고 예약은 정확히 1회.
     test('보류 깨우기 예약 실패는 기록하고 run의 예외로 낸다', () async {
@@ -732,7 +732,7 @@ void main() {
         );
         if (queued.isNotEmpty) break;
       }
-      // R1을 먼 시각까지 보류로 둔다(보류만 남은 run).
+      // 보류만 남은 run을 먼 시각까지 보류로 둔다.
       // (보류 시각은 항목 세부 기록(detail_json)에 있다.)
       Future<void> holdR1() async {
         final row = (await store.db.query(

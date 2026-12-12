@@ -49,7 +49,7 @@ void showDuplicateGroupDetailSheet(BuildContext context, DuplicateGroup group) {
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
-    // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+    // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
     useSafeArea: true,
     builder: (_) => _DuplicateGroupDetailSheet(group: group, loadPage: loader),
   );
@@ -124,7 +124,7 @@ class _DuplicateGroupDetailSheetState
       maxChildSize: 0.95,
       builder: (_, controller) => ListView(
         controller: controller,
-        // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+        // 손잡이는 테마(showDragHandle)가 그린다.
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
         children: [
           Row(

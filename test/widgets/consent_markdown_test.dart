@@ -44,7 +44,7 @@ void main() {
     expect(rendered, isNot(contains('|')));
     expect(rendered, isNot(contains('](')));
     expect(rendered.split('\n').where((line) => line.startsWith('#')), isEmpty);
-    // two-column table on a phone: first cell as the card title, no repeated column labels
+    // Two-column table on a phone: first cell as the card title, no repeated column labels
     expect(rendered, contains('신고와 처리 결과\n신고일, 답변 완료일'));
     expect(rendered, isNot(contains('구분:')));
     expect(rendered, contains('답변 완료일'));

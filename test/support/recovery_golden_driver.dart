@@ -1,4 +1,4 @@
-// D221 D2 skeleton (RECOVERY-PLAN v2 §3.2): the android `dart_native` golden driver for the control-only recovery
+// RECOVERY-PLAN v2 §3.2 skeleton: the android `dart_native` golden driver for the control-only recovery
 // cases 46–56. Every action is answered by the actual recovery host processes and real SQLite files; the golden
 // `expect` values never enter this driver (ControlV2GoldenDriver contract). An action without a real handler
 // throws [ControlV2GoldenNotImplemented] with the reason it cannot run yet — it is never answered with a guessed
@@ -124,7 +124,7 @@ const recoveryGoldenGapWaitsFor = <RecoveryGoldenGap, String>{
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
 /// test checks this table against golden-transitions.json so a contract action cannot silently go missing.
 const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
-  // null = real handler in this driver.
+  // Null = real handler in this driver.
   'recovery_corrupt_auxiliary_keep_actual_continuity': null,
   'recovery_original_source_verify_and_resume': null,
   'recovery_inject_source_fault_matrix': null,
@@ -132,14 +132,14 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_run_original_protected_preparation_and_finish': null,
   'recovery_check_unsupported_original_pending': null,
   'recovery_unknown_native_target_or_unbound_workflow': null,
-  // E9 (D274) android stepAssignments `no_original_exchange_workflow_D274`: measured on the step-1 original.
+  // Android stepAssignments `no_original_exchange_workflow_D274`: measured on the step-1 original.
   'recovery_run_supported_original_exchange_source': null,
   'recovery_hold_remote_unknown_original_frozen_batch': null,
   'recovery_validate_without_sign_or_allocate': null,
   'recovery_approve_then_existing_normal_resume': null,
   'recovery_original_source_chain_vs_foreign_normal_work': null,
   'recovery_run_unselected_personal_entrypoints': null,
-  // D2+ (총괄 결정): the phases are measured on the actual host reply `ControlRecoveryReply.state`.
+  // The phases are measured on the actual host reply `ControlRecoveryReply.state`.
   'recovery_run_selected_typed_phase_transitions': null,
   'recovery_personal_draft_append_during_snapshot_and_final_check': null,
   'recovery_change_source_or_drop_lease_before_approval': null,
@@ -277,7 +277,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     );
     // The host has no app_file_storage bridge, so the controlRecoverySource lease cannot be taken against the real
     // native here; native does not require a held lease at the notice (RecoverySourceGate only fences source
-    // I/O). The body runs unchanged — no result is produced by this seam. The lease itself is covered by O1's
+    // I/O). The body runs unchanged — no result is produced by this seam. The lease itself is covered by 's
     // ControlRecoverySourceLeaseTest and recovery_source_io_scope_test.
     RecoverySourceIoScope.debugRunner = <T>(_, _, body) => body();
   }
@@ -366,7 +366,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   }
 
   /// One app OS-process lifetime: a new native host process on the same files, fresh Dart control state, and
-  /// the product registration (registerM1fAuthProduct) wired to that host.
+  /// the product registration wired to that host.
   Future<T> _generation<T>(
     Future<T> Function(RecoveryHostGeneration host, RecoveryGoldenWire wire)
     body, {
@@ -1466,7 +1466,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     );
   }
 
-  /// Case 50 step 2 under E9 (D274) android stepAssignments `no_original_exchange_workflow_D274`: Android has no
+  /// Case 50 step 2 under android stepAssignments `no_original_exchange_workflow_D274`: Android has no
   /// original exchange (dbResetBegin/Complete) workflow. On the step-1 InProgress original (its last variant),
   /// the product's actual cold start runs, then a new native process answers `recoverControl observe`; the
   /// original reset operation and target are measured from the actual control row before and after. The
@@ -1824,7 +1824,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   }
 
   /// §3.3-2: one independent record unreadable → no notice; repeated real restarts never approve; originals kept;
-  /// the app's stop is the typed "unverified" refusal.
+  /// The app's stop is the typed "unverified" refusal.
   Future<Map<String, Object?>> repeatedUnverifiable({int restarts = 3}) async {
     await reset(const {});
     await _corruptAuxiliary(const ['resource_json_invalid']);
@@ -1970,7 +1970,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     };
   }
 
-  /// Review P2-1 / K1 reply 2 on the actual host: the original auth pending finishes inside the gate, then the app
+  /// The original auth pending finishes inside the gate, then the app
   /// dies right before pendingResolved (nothing sent). The next app process must continue with the program it
   /// recorded before sourceVerified (the pending is now completed) and be approved — not refused as
   /// pending_inconsistent on every restart.
@@ -2236,7 +2236,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     );
   }
 
-  // ---- Case 57 supplement `case57-receipt-sources` (E9): the four receipt-sourced faults on actual sources ----
+  // ---- Case 57 supplement `case57-receipt-sources`: the four receipt-sourced faults on actual sources ----
 
   /// The supplement's action and how this driver answers it (null = real handler).
   static const case57ReceiptActions = <String, RecoveryGoldenGap?>{
@@ -2744,7 +2744,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   }
 }
 
-// ---- Case 61 `sharing_restart_user_confirmed_quarantine_then_relink` (E9, CREATION-SCOPE F7) ----
+// ---- Case 61 `sharing_restart_user_confirmed_quarantine_then_relink` ----
 
 /// What one case 61 action calls and where it measures the result.
 final class SharingRestartActionPlan {
@@ -2753,7 +2753,7 @@ final class SharingRestartActionPlan {
     required this.measuredFrom,
   });
 
-  /// Product entry points the handler calls (R2 public names, OWNER channel, native status/recoverControl).
+  /// Product entry points the handler calls.
   final List<String> entryPoints;
 
   /// Where each expected key is measured again (files, DB rows, channel replies) — never from the arguments.
@@ -2772,7 +2772,7 @@ const _coldStartEntry = [
   'CommunityStore.open (shared genesis)',
 ];
 
-/// Every case 61 action and its executor mapping (design v4.5 §2.3/§2.4/§5.3 D2+).
+/// Every case 61 action and its executor mapping.
 const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
   'restart_offer_matrix_before_user_confirmation': SharingRestartActionPlan(
     entryPoints: _offerEntry,

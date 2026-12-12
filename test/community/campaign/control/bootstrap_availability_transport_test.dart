@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 4.1 / D240 Dart transport wire. The invoker below records and
+// Dart transport wire. The invoker below records and
 // answers one RPC; it is not a native waiter and these are not native results.
 // Actual native waiter delivery runs on the Android channel host (Kotlin lane).
 import 'dart:async';

@@ -108,7 +108,7 @@ class Api implements V3Api {
   };
 }
 
-/// ACK 저장 뒤 batch 제거 직전에 한 번만 실패시키는 wrapper (P2-C 경계용).
+/// ACK 저장 뒤 batch 제거 직전에 한 번만 실패시키는 wrapper.
 class FailRemove implements V3State {
   FailRemove(this.base);
   final V3State base;
@@ -131,7 +131,7 @@ class FailRemove implements V3State {
   }
 }
 
-/// tracking 쓰기에서 한 번만 실패시키는 wrapper (원자성·typed wait 경계용).
+/// Tracking 쓰기에서 한 번만 실패시키는 wrapper (원자성·typed wait 경계용).
 class FailTrackingWrite implements V3State {
   FailTrackingWrite(this.base);
   final V3State base;
@@ -154,7 +154,7 @@ class FailTrackingWrite implements V3State {
   Future<void> remove(String key) => base.remove(key);
 }
 
-/// ingest POST에서 지정된 실패를 던지는 Api (R7 전이표용). receipts는 호출되면
+/// Ingest POST에서 지정된 실패를 던지는 Api. receipts는 호출되면
 /// 실패한다 (해당 시험에서는 호출되지 않아야 한다).
 class ThrowApi implements V3Api {
   ThrowApi({this.ingestError, this.receiptError});
@@ -770,7 +770,7 @@ void main() {
     tags: ['v3-external'],
   );
   test('resume_inactive_precedes_ack_and_receipt', () async {
-    // marker × ACK 유무/일치 × receipt 없음/pending/published/not_public →
+    // Marker × ACK 유무/일치 × receipt 없음/pending/published/not_public →
     // marker 우선, HTTP·서명 0, healthy 진행 (v3 §2 Skip).
     final state = Memory(), api = Api();
     var signs = 0;
@@ -855,7 +855,7 @@ void main() {
         await state.write('receipt_due:$id', {'ms': 0});
       }
     }
-    // good: ACK 없는 유효 pending (원본 보존 → ResendExact 후보).
+    // Good: ACK 없는 유효 pending (원본 보존 → ResendExact 후보).
     // Api.lose는 첫 ingest에만 발동하므로 직접 batch를 쓴다.
     final goodEvent = await V3Upload(
       runId: () async => '11111111-1111-4111-8111-111111111111',
@@ -991,7 +991,7 @@ void main() {
   });
 
   test('resume_decode_failure_is_per_row', () async {
-    // malformed JSON·events 0/복수·타입·version → 전량 decode 중단 없음,
+    // Malformed JSON·events 0/복수·타입·version → 전량 decode 중단 없음,
     // 원문 보존, healthy 진행 (v3 §2 QuarantineIntegrity, 행별 안전 열거).
     sqfliteFfiInit();
     final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
@@ -1009,7 +1009,7 @@ void main() {
       sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       current: () async => true,
     );
-    // healthy pending (Timeout 뒤 원본 보존 → ResendExact).
+    // Healthy pending (Timeout 뒤 원본 보존 → ResendExact).
     api.lose = true;
     await expectLater(
       worker().run(
@@ -1027,7 +1027,7 @@ void main() {
       'key': 'batch:badjson',
       'value': '{invalid json',
     });
-    // shape 오류 행들: events 0·복수·event_id 타입 오류.
+    // Shape 오류 행들: events 0·복수·event_id 타입 오류.
     await state.write('batch:bad0', {'request_id': 'r0', 'events': []});
     await state.write('batch:badmulti', {
       'request_id': 'rm',
@@ -1195,8 +1195,8 @@ void main() {
   });
 
   test('resume_response_transition_matrix', () async {
-    // R7 각 code/HTTP/mode 및 모순 조합 → exact replay/갱신/대기/격리 중 하나,
-    // 새 서명 허용 조건 명시 (v3 §2 R7 우선 규칙).
+    // 각 code/HTTP/mode 및 모순 조합 → exact replay/갱신/대기/격리 중 하나,
+    // 새 서명 허용 조건 명시.
     Future<(Memory, Api, String, int)> setupPending() async {
       final state = Memory(), api = Api()..lose = true;
       V3Upload create() => V3Upload(
@@ -1418,8 +1418,8 @@ void main() {
   });
 
   test('resume_inactive_cursor_does_not_starve_live_work', () async {
-    // marker 다수 뒤 healthy batch/due → 유효 query 기준 예산, cursor 전진,
-    // batch/head nextDue 일치 (v3 §2 Skip + P2-B).
+    // Marker 다수 뒤 healthy batch/due → 유효 query 기준 예산, cursor 전진,
+    // batch/head nextDue 일치.
     final state = Memory(), api = Api();
     V3Upload create() => V3Upload(
       runId: () async => 'run-id',
@@ -1430,7 +1430,7 @@ void main() {
       sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
       current: () async => true,
     );
-    // marker 5건이 앞에 있어도 뒤의 정상 batch가 진행해야 한다.
+    // Marker 5건이 앞에 있어도 뒤의 정상 batch가 진행해야 한다.
     for (var i = 0; i < 5; i++) {
       await state.write('batch:bad$i', {
         'request_id': 'r$i',
@@ -1476,7 +1476,7 @@ void main() {
     // 문자열만으로 종결 금지 (v3 §2·§5).
     final state = Memory();
     final now = DateTime.now().toUtc();
-    // not_public (attested) : 저장된 다음 시각으로 due 유지/복구.
+    // not_public (attested): 저장된 다음 시각으로 due 유지/복구.
     await state.write('head:x1', {
       'revision': 1,
       'content': 'c1',
@@ -1757,7 +1757,7 @@ void main() {
   });
 
   test('resume_quarantine_minimum_storage_rules', () async {
-    // D32 최소 규칙: marker 16KiB 이내·raw 원문 금지·반복 증거 중복 복사 금지·
+    // 최소 규칙: marker 16KiB 이내·raw 원문 금지·반복 증거 중복 복사 금지
     // 자동 삭제 금지·저장 실패 typed wait·원본 삭제 0 (v3 §9).
     final state = Memory();
     // 16KiB·raw 금지: marker에는 원문을 넣지 않고 해시·ID만 둔다.

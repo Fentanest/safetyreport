@@ -284,7 +284,7 @@ class FenceFixture {
 }
 
 /// 시험 파일의 tearDown에서 쓴다. [before](호스트 종료·바인딩 해제처럼 원래
-/// `fixture.close()` 앞에 있던 정리)를 먼저 하고, 그것이 던져도 fixture의 검증·
+/// `fixture.close()` 앞에 있던 정리)를 먼저 하고, 그것이 던져도 fixture의 검증
 /// DB 닫기·폴더 삭제를 이어서 한다. 순서는 원래와 같고 오류는 모두 낸다.
 /// [fixture]는 tearDown 때 읽는다(setUp이 fixture를 만들기 전에 실패한 경우).
 Future<void> closeFenceAfter(

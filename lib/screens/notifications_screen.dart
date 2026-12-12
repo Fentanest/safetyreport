@@ -130,7 +130,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
         expand: false,
         builder: (_, controller) => ListView(
           controller: controller,
-          // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+          // 손잡이는 테마(showDragHandle)가 그린다.
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
           children: [
             Row(
@@ -178,7 +178,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
       useSafeArea: true,
       builder: (sheetCtx) => DraggableScrollableSheet(
         initialChildSize: 0.72,
@@ -187,7 +187,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
         expand: false,
         builder: (_, controller) => ListView(
           controller: controller,
-          // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+          // 손잡이는 테마(showDragHandle)가 그린다.
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
           children: [
             Row(
@@ -356,7 +356,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
 
     return Scaffold(
       appBar: AppBar(
-        // 제목은 하단 탭 이름과 같게, 설정은 맨 끝(SQ-U16).
+        // 제목은 하단 탭 이름과 같게, 설정은 맨 끝.
         title: const Text('알림'),
         actions: [
           if (allItems.isNotEmpty && provider.unreadCount > 0)
@@ -387,7 +387,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
       body: TabBarView(
         controller: _tabController,
         children: [
-          // 하위 탭 이름: 모바일 일원화로 '크롤링 현황' → '동기화 현황'(2026-10-25 사용자 결정). 빈 상태 문구는 모드에 맞춘다(SQ-U08).
+          // 하위 탭 이름: 모바일 일원화로 '크롤링 현황' → '동기화 현황'(2026-10-25 사용자 결정). 빈 상태 문구는 모드에 맞춘다.
           // Standalone 동기화는 이 탭에 시작/완료 기록을 남기지 않고, 바뀐 신고만 "신고 결과" 탭에 남긴다.
           _buildGenericList(
             items: crawlItems,
@@ -470,7 +470,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     required String emptyMessage,
     required String emptySubMessage,
   }) {
-    // 공용 빈 상태(SQ-U21). 모드별 문구(SQ-U08)는 부르는 쪽이 정한다.
+    // 공용 빈 상태. 모드별 문구는 부르는 쪽이 정한다.
     return RefreshIndicator(
       onRefresh: _refresh,
       child: SrEmptyState(
@@ -594,7 +594,7 @@ class _NotifTile extends StatelessWidget {
                     ),
                   ],
                   const SizedBox(height: 4),
-                  // 신고번호·시각은 폭이 모자라면 다음 줄로 넘긴다(L-3: 360dp·2.0배에서 Row 가 넘쳤다).
+                  // 신고번호·시각은 폭이 모자라면 다음 줄로 넘긴다(360dp·2.0배에서 Row 가 넘쳤다).
                   Wrap(
                     spacing: 8,
                     runSpacing: 2,
@@ -632,7 +632,7 @@ class _NotifTile extends StatelessWidget {
     ],
   );
 
-  /// 처리상태·과태료 칩. 원색 글자 + 옅은 배경은 AA 미달이라 대비 보정 배지를 쓴다(SQ-U13).
+  /// 처리상태·과태료 칩. 원색 글자 + 옅은 배경은 AA 미달이라 대비 보정 배지를 쓴다.
   Widget _miniChip(String label, Color color) =>
       StatusBadge(label: label, color: color);
 

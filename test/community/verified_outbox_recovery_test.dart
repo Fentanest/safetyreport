@@ -171,7 +171,7 @@ void main() {
     },
   );
 
-  // D528: 표시용 최신 저장 보고 집계도 완료 여부(eligible)로 거르지 않는다.
+  // 표시용 최신 저장 보고 집계도 완료 여부(eligible)로 거르지 않는다.
   test('pending banner counts an eligible=0 latest saved report', () async {
     await seed();
     await store.db.update(
@@ -402,7 +402,7 @@ void main() {
     });
   }
 
-  // D528·D542: eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 자동 복구도
+  // Eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 자동 복구도
   // 비완료(0) 행을 같은 원문 증거로 새 연결에 재발급한다.
   test('automatic recovery reissues an eligible=0 backup row', () async {
     await seed();

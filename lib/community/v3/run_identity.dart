@@ -11,10 +11,10 @@ import 'persistence.dart';
 ///
 /// Same key → same run_id across restarts; any key change → new run_id.
 /// This is the B2 run_id source for envelope and uploader run records.
-/// (D26수정: work_log.run_id는 실행 고유 id를 쓰므로 W3 join에서 work_log는
+/// (work_log.run_id는 실행 고유 id를 쓰므로 join에서 work_log는
 /// unknown이다. No time-window approximation.
 ///
-/// Storage model (M1b P2-B): normal lane and each campaign generation keep
+/// Storage model (M1b): normal lane and each campaign generation keep
 /// SEPARATE persisted identities. The v3_client_state row key is
 /// [runIdentityKey]: `run_identity` for the normal lane (generation null,
 /// backward compatible) and `run_identity:campaign:<generation>` per
@@ -81,9 +81,9 @@ class V3RunRecord {
 
 /// Lookup interface for the durable v3 run id.
 ///
-/// Shaped so W1's `campaign/**` `CampaignRunIdResolver` abstract type can
+/// Shaped so the `campaign/**` `CampaignRunIdResolver` abstract type can
 /// implement it: resolve is idempotent for the key and persists the id.
-/// W1 keeps only the abstract type plus a fake and never persists run ids.
+/// Keeps only the abstract type plus a fake and never persists run ids.
 abstract class CampaignRunIdResolver {
   Future<String> resolveRunId({
     required String account,
@@ -188,7 +188,7 @@ Future<void> _pruneSessionAttempts(V3State state) async {
 const int v3MaxSessionAttemptsKept = 100;
 
 /// Fixed scope snapshot pinned together with a resolved upload run id
-/// (cumulative P2-A). The uploader resolves the keyed run id for one scope,
+/// (cumulative). The uploader resolves the keyed run id for one scope,
 /// then awaits the v3 advertisement fetch. A concurrent full-resync rotation
 /// ([CommunityRebuild.rotateForFullResync]) can change `local_dataset_id`
 /// during that await while owner/dataset/connection stay the same. Without
@@ -253,7 +253,7 @@ class UploadRunSnapshot {
 /// (same policy as [resolveUploadRunId]).
 ///
 /// The identity row key is [runIdentityKey]: normal and campaign generations
-/// resolve against separate persisted rows (M1b P2-B).
+/// resolve against separate persisted rows (M1b).
 Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   required CommunityStore store,
   required Map<String, Object?> context,
@@ -263,7 +263,7 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
   // exclusive 트랜잭션으로 읽고 쓴다.
   DatabaseExecutor? executor,
   SqlV3State? sqlState,
-  // M1b P2-A: 호출자가 fence용으로 이미 읽은 local. 주면 재조회하지 않는다.
+  // M1b: 호출자가 fence용으로 이미 읽은 local. 주면 재조회하지 않는다.
   String? localOverride,
 }) async {
   final dataset = context['dataset_key'];
@@ -335,7 +335,7 @@ Future<UploadRunSnapshot> resolveUploadRunSnapshot({
 /// the identical value. Never throws for a missing dataset key — callers
 /// fall back to a fresh uuid and keep uploading.
 ///
-/// P2-C: the read-check-write is one exclusive SQLite transaction
+/// The read-check-write is one exclusive SQLite transaction
 /// (insert-if-absent), so two concurrent first runs on the same scope mint a
 /// single id instead of racing past each other.
 Future<String> resolveUploadRunId({
@@ -358,7 +358,7 @@ Future<String> resolveUploadRunId({
   }
 }
 
-/// Strict snapshot resolve for the campaign boundary (M1b P2-C).
+/// Strict snapshot resolve for the campaign boundary (M1b).
 /// Returns the keyed snapshot on success and null when the dataset key is
 /// missing or the store read/write fails — never a non-persisted fallback
 /// UUID. A null means "not ready / retry", so the coordinator issues no
@@ -384,7 +384,7 @@ Future<UploadRunSnapshot?> tryResolveUploadRunSnapshot({
   }
 }
 
-/// Common scope fence (M1b P2-A): an expected [UploadRunSnapshot] only
+/// Common scope fence (M1b): an expected [UploadRunSnapshot] only
 /// authorizes the live state when every pinned field still matches.
 ///
 /// M1c/M1e usage points (same predicate, different moments):
@@ -407,7 +407,7 @@ bool scopeSnapshotMatchesLive({
       owner: liveOwner, context: liveContext, local: liveLocal);
 }
 
-/// Pre-send session attempt bookkeeping (P1-1): call this with the handshake
+/// Pre-send session attempt bookkeeping: call this with the handshake
 /// session request *before* it is sent. Records `attempt_session:<id>` and
 /// publishes the prefs bridge `{run_id, session_id: null, attempt_id}` so a
 /// rejected session still joins its health report to the server verdict.
@@ -426,11 +426,11 @@ Future<String?> recordUploadSessionAttempt({
     final state = SqlV3State(executor ?? store.db,
         v3StateScope(owner: identity.owner, dataset: dataset, local: local));
     await state.initialize();
-    // P3-A: shared write path with linkSessionAttempt — records AND prunes
+    // Shared write path with linkSessionAttempt — records AND prunes
     // to 100 rows, so sustained rejections cannot accumulate unboundedly.
     final attemptId = await recordSessionAttemptRequest(state, request);
     if (attemptId == null) return null;
-    // P2-C: same atomic helper as the uploader/envelope path.
+    // Same atomic helper as the uploader/envelope path.
     final runId = await resolveUploadRunId(
         store: store, context: context, owner: identity.owner,
         executor: executor);

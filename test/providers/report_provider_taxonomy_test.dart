@@ -1,8 +1,8 @@
-// Astra #5(2026-10-11): 새 앱이 구서버(report_taxonomy 없음)에 연결하면 안전신고·생활불편
+// 새 앱이 구서버(report_taxonomy 없음)에 연결하면 안전신고·생활불편
 // 조회(`/reports/safety|living`)를 보내지 않고 3분류(교통위반·주정차·기타)로 동작해야 한다.
 // `ServerVersionInfo.supportsFiveCategories` 가 선언만 있고 쓰이지 않던 결함의 회귀 테스트.
 //
-// Astra 재검수(2026-10-11, #5-A/#5-B): 아래 세 시험은 그 결함을 고치며 생긴 두 가지 추가 결함의
+// (2026-10-11, #5-A/#5-B): 아래 세 시험은 그 결함을 고치며 생긴 두 가지 추가 결함의
 // 회귀 시험이다.
 // A. 능력 확인 전·조회 실패 후에도 구서버에 안전신고·생활불편을 요청해 400 이 날 수 있었다.
 // B. `refreshServerTaxonomySupport` 가 응답 적용 전에 연결(epoch·baseUrl·apiKey)이 바뀌었는지
@@ -193,7 +193,7 @@ void main() {
           final safetyFuture = provider.readServerPage('safety');
           final livingFuture = provider.readServerPage('living');
 
-          // 확인 응답이 아직 안 왔다 — 실제 페이지 요청이 먼저 나가면 안 된다(Astra #5-A).
+          // 확인 응답이 아직 안 왔다 — 실제 페이지 요청이 먼저 나가면 안 된다.
           await pumpEventQueue();
           expect(safetyCallCount, 0, reason: '확인 전에 안전신고 페이지를 요청했다');
           expect(livingCallCount, 0, reason: '확인 전에 생활불편 페이지를 요청했다');

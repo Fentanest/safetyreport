@@ -337,7 +337,7 @@ class _OfficialAccountChange {
       } on CommunityAccountError catch (e) {
         if (!e.isAuth || !_sharingSessionRetired(auth)) rethrow;
         // No admission or effects yet. Re-read the local and shared evidence
-        // so the account change enters the normal D213 revocation path.
+        // so the account change enters the normal revocation path.
         checkMemoryScope?.call();
         if (await LocalDbService.getDbPath() != path ||
             await LocalDbService.assessLocalOwner() != snapshot) {
@@ -1245,7 +1245,7 @@ class _OfficialAccountChange {
     ..._recoveryContextScopeColumns,
   };
 
-  /// Narrow inactive-context equivalence for interrupted recovery (Opus C1):
+  /// Narrow inactive-context equivalence for interrupted recovery:
   /// `deactivateContext` only changes `state` and `inactive_reason`, so without
   /// a closed reason list we accept only `state == 'inactive'` with `id == 1`,
   /// valid context columns, and all 10 scope columns byte-identical (`null`

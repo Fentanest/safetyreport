@@ -37,7 +37,7 @@ import '../support/ui_harness.dart' show loadGoldenFonts;
 import '../community/auth/auth_fence_fixture.dart';
 import '../community/fake_account.dart' show StubAuthService, testAuthConfig;
 
-/// 지도 화면(WP5: SQ-U03·U10·U11·P05·U24) 회귀 테스트. 네트워크·위치 플러그인 없이 주입한 가짜로 돈다.
+/// 지도 화면 회귀 테스트. 네트워크·위치 플러그인 없이 주입한 가짜로 돈다.
 
 class _FakeLocation extends ReportMapLocationGateway {
   _FakeLocation({
@@ -281,7 +281,7 @@ class _Harness {
        provider = _ScopeProvider(mode, reports),
        gate = _FakeMapGate(enter: sharingActive);
 
-  /// false 면 구 서버처럼 pin_basis 를 무시하고 위도·경도 기준으로 답한다.
+  /// False 면 구 서버처럼 pin_basis 를 무시하고 위도·경도 기준으로 답한다.
   final bool serverKnowsPinBasis;
   final String initialPinBasis;
   final ReportMapPayload? mapPayload;

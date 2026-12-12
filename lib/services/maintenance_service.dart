@@ -373,7 +373,7 @@ class MaintenanceService {
   /// 판정 읽기 실패(unavailable)는 갱신을 시도하지 않고 재시도 의도 기록만 시도한다.
   // (선언은 파일 최상위 `_PhotoFillOutcome` — 클래스 안에는 둘 수 없다.)
 
-  /// 사진 보충 뒤 공유 캡처가 실패했을 때 남기는 재시도 의도 사유(PC `PHOTO_BACKFILL_RETRY_REASON`).
+  /// 사진 보충 뒤 공유 캡처가 실패했을 때 남기는 재시도 의도 사유.
   static const photoBackfillRetryReason = 'photo_backfill_capture_failed';
 
   /// 테스트용: 촬영 시각 저장 뒤 공유 추정 갱신(기본 [refreshFineEstimateFor]).
@@ -441,7 +441,7 @@ class MaintenanceService {
       case PhotoShareWithoutService():
         // 서비스가 없는 isolate: 관측을 새로 발급하지 않는다. 폰의 선택 기록을 직접
         // 읽어(로컬만, 206 요청 0) 연동 안 한 폰이면 공유 쪽 흔적을 남기지 않는다.
-        // 읽지 못하면 연동한 폰으로도 안 한 폰으로도 추정하지 않는다(D225): 연동과
+        // 읽지 못하면 연동한 폰으로도 안 한 폰으로도 추정하지 않는다: 연동과
         // 무관한 중립 재시도 의도만 남기고 "판정 못 함"으로 따로 센다.
         final bool selected;
         try {

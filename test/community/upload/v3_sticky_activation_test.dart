@@ -32,7 +32,7 @@ class _Tokens implements CommunityTokenSource {
       const CommunityTokenResult(CommunityTokenStatus.ok, 'tok');
 }
 
-/// P2-B 재현용: requireFresh 때 저장된 context를 새 값으로 갱신한다.
+/// 재현용: requireFresh 때 저장된 context를 새 값으로 갱신한다.
 class _SwitchGate implements CommunityGateCheck {
   _SwitchGate(this.store, this.next);
   final CommunityStore store;
@@ -49,9 +49,9 @@ class _SwitchGate implements CommunityGateCheck {
   void invalidate(String reason) {}
 }
 
-// P1-3: sticky v3 활성화. fetch를 주입해 [3] → 실패(null) → [1] → [] 순서로
+// Sticky v3 활성화. fetch를 주입해 [3] → 실패(null) → [1] → [] 순서로
 // 실제 업로더 경로를 돌린다(stagingBranchForTest 우회 금지).
-// legacy HTTP 0회 + 적재된 legacy outbox 무변화 + 활성화 레코드 생성을 단언한다.
+// Legacy HTTP 0회 + 적재된 legacy outbox 무변화 + 활성화 레코드 생성을 단언한다.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
@@ -174,7 +174,7 @@ void main() {
       {'ingest': {'contracts': [1]}},
       {'ingest': {'contracts': []}},
     ]);
-    // P3-C: 회차마다 errorCode로 단언한다(1회차 v3 lane 진입, 2·3회차
+    // C: 회차마다 errorCode로 단언한다(1회차 v3 lane 진입, 2·3회차
     // capability_unavailable, 4회차 v3 lane — 모두 legacy 진입 없음).
     final codes = <String?>[];
     for (var i = 0; i < 4; i++) {
@@ -207,7 +207,7 @@ void main() {
     expect((await uploader().requestCommunityUpload('manual')).result,
         'cooldown');
     expect(await store.meta('v3_activation:owner-1/d1'), isNotNull);
-    // local 회전(복원): journal/outbox는 남고 local_dataset_id만 바뀐다.
+    // Local 회전(복원): journal/outbox는 남고 local_dataset_id만 바뀐다.
     await store.rotateDataset('restore');
     expect(await store.localDatasetId(), isNot('local-1'));
     final before = await outboxSnapshot();
@@ -272,7 +272,7 @@ void main() {
 
   test('gate가 context를 갱신해도 결과·envelope id는 갱신 뒤 scope다(P2-B)',
       () async {
-    // gate 전 d1 스냅샷의 keyed id와 gate 후 d2의 keyed id는 다르다.
+    // Gate 전 d1 스냅샷의 keyed id와 gate 후 d2의 keyed id는 다르다.
     final beforeCtx = {
       'contributor_fingerprint': 'fp1',
       'connection_id': 'c1',
@@ -387,7 +387,7 @@ void main() {
   test('dataset NULL 행은 fp 봉인이 있어도 legacy 대상이다(P2-A NULL)',
       () async {
     await seedLegacy(1);
-    // dataset 귀속을 알 수 없는 행: namespace만 실제 값, 나머지는 현 귀속과 일치.
+    // Dataset 귀속을 알 수 없는 행: namespace만 실제 값, 나머지는 현 귀속과 일치.
     final ns = projectNamespace('https://example.supabase.co');
     await store.db.insert('source_journal', {
       'event_id': 'legacy-null',
@@ -499,7 +499,7 @@ void main() {
 
   test('광고 대기 중 full resync 회전은 고정 id와 새 scope를 섞지 않는다(누적 P2-A)',
       () async {
-    // 검수자 재현(local_rotation_test.dart "ASTRA full resync during
+    // 재현(local_rotation_test.dart "ASTRA full resync during
     // advertisement keeps run id scope valid")을 저장소 시험으로 옮김.
     // 광고 fetch seam에서 실제 rotateForFullResync를 호출한 뒤 [3] 반환.
     final ctx = (await store.activeContext())!;

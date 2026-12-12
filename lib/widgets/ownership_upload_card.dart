@@ -17,7 +17,7 @@ import '../services/community_auth_service.dart';
 import '../services/community_auth_config.dart';
 import '../services/app_version.dart';
 
-/// D86: identity material is attached to the public GitHub issue. Nothing is
+/// Identity material is attached to the public GitHub issue. Nothing is
 /// sent automatically, and nobody but the repository administrator deletes it.
 const ownershipPublicAttachmentGuide =
     '본인 확인이 필요하면 마스킹 요약 파일과 안전신문고 공식 페이지 화면(스크린샷)을 공개 GitHub 이슈에 직접 첨부해 주세요. '
@@ -25,7 +25,7 @@ const ownershipPublicAttachmentGuide =
     '확인에 필요하지 않은 차량번호·사진·정확한 위치·비밀번호·로그인 정보는 가린 뒤 첨부해 주세요. '
     '확인이 끝나면 저장소 관리자가 이슈를 삭제하지만, 알림 메일이나 다른 곳에 남은 사본까지 지워지는 것은 아니에요.';
 
-/// Own exclusions / pending re-reads from the applied status snapshot (D88).
+/// Own exclusions / pending re-reads from the applied status snapshot.
 /// Plain Korean only; no internal codes, no other account's data.
 class OwnershipExclusionNotice extends StatelessWidget {
   const OwnershipExclusionNotice({super.key, required this.snapshot});
@@ -126,7 +126,7 @@ class OwnershipUploadCard extends StatelessWidget {
 }
 
 /// One presenter for the foreground upload panel. It never changes the full
-/// login/map gate or treats UploadPause resume as an unblock. D83 official
+/// login/map gate or treats UploadPause resume as an unblock. Official
 /// sync uses the same cached control through SyncOperationAdmission.
 class OwnershipUploadCardHost extends StatefulWidget {
   const OwnershipUploadCardHost({

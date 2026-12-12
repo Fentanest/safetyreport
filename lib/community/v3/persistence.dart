@@ -32,7 +32,7 @@ const v3UploadSessionStorageKey = 'community_v3_upload_session';
 /// campaign은 generation까지 포함해 lane·세대가 다르면 head/event_id를
 /// 공유하지 않는다. 같은 report라도 normal head를 campaign이 재사용해
 /// purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도 않는다.
-/// v3 state key 배치의 공유 계약이라 v3 층에 둔다 (P2-A).
+/// v3 state key 배치의 공유 계약이라 v3 층에 둔다.
 String campaignHeadNamespace(Object? generation, [int attemptSeq = 1]) =>
     attemptSeq <= 1
     ? 'campaign:${generation ?? 'x'}:'
@@ -511,7 +511,7 @@ String v3StateScope({
   required Object? dataset,
 }) => v3Hash({'owner': owner, 'dataset': dataset, 'local': local});
 
-/// 동일 의도 격리 조회 키 (P2-D guard).
+/// 동일 의도 격리 조회 키 (guard).
 ///
 /// 값은 scope·source·raw/supplement·binding으로만 만든다. revision과
 /// event_id를 넣지 않으므로, 새 UUID·revision 할당 전에 조회해도 같은
@@ -529,7 +529,7 @@ String quarantineGuardKey({
   return "qguard:${v3Hash(<String, Object?>{'source_report_id': sourceReportId, 'raw_sha256': s(rawSha256), 'supplement_sha256': s(supplementSha256), 'connection_id': s(connectionId), 'consent_grant_id': s(consentGrantId), 'writer_epoch': s(writerEpoch)})}";
 }
 
-/// 검증된 새 관측 여부 (P2-D guard 예외, 순수 함수).
+/// 검증된 새 관측 여부 (guard 예외, 순수 함수).
 ///
 /// 같은 source의 다른 content가 quarantine 이후 attested로 확인됐으면
 /// true를 돌려준다. 같은 바이트의 반복은 새 관측이 아니다.
@@ -879,7 +879,7 @@ Future<bool> repairQuarantined(V3State state, String eventId) async {
 ///
 /// `quarantined:<id>` 또는 `superseded:<id>`가 있으면 active 열거·fresh·
 /// due·nextDue·event() 재사용-전송 전부에서 제외한다. ACK 유무·일치와
-/// 무관하게 marker가 우선한다 (v3 §2 Skip).
+/// 무관하게 marker가 우선한다 (v3 Skip).
 Future<bool> v3IsInactive(V3State state, String eventId) async {
   if (await state.read('quarantined:$eventId') != null) return true;
   if (await state.read('superseded:$eventId') != null) return true;
@@ -893,7 +893,7 @@ Future<bool> v3KeyPresent(V3State state, String key) async {
   return await state.read(key) != null;
 }
 
-/// 격리 증거 복사 + marker + guard의 최소 저장 규칙 (D32 M1c).
+/// 격리 증거 복사 + marker + guard의 최소 저장 규칙 (M1c).
 ///
 /// - marker/인계 metadata에 raw 원문을 넣지 않는다 (q payload 증거 자체를
 ///   버리라는 뜻이 아님). event별 16KiB 이내.
@@ -904,7 +904,7 @@ Future<bool> v3KeyPresent(V3State state, String key) async {
 /// - 격리 raw를 work_log·진단·보고 로그에 복사하지 않는다: 여기서는
 ///   해시·ID만 marker/guard에 남긴다.
 /// - 해당 로컬 scope에만 보관한다 (scope 분리는 호출자가 보장).
-/// D32 하드 상한 집행점 (M1d 배선). 기본은 null(동작 변화 없음). 새 격리(기존
+/// 하드 상한 집행점 (M1d 배선). 기본은 null(동작 변화 없음). 새 격리(기존
 /// `quarantined:` marker가 없는 event)를 저장하기 직전에 tx 안에서 호출되며 false면
 /// typed [V3StorageWait]로 거절한다. 원본은 지우지 않고(자동 삭제 0) 기존 위치에 둔다.
 typedef V3QuarantineAdmission = Future<bool> Function(V3State tx);
@@ -958,7 +958,7 @@ Future<void> quarantineEntry(
           'stored_row_id': body?['row_id'],
         },
       });
-      // D32 metadata는 UTF8 바이트로 제한한다. marker와 guard 합계도
+      // Metadata는 UTF8 바이트로 제한한다. marker와 guard 합계도
       // 아래에서 확인하고, 초과하면 transaction 전체를 되돌린다.
       if (utf8.encode(jsonEncode(marker)).length > 16 * 1024) {
         throw const V3StorageWait();

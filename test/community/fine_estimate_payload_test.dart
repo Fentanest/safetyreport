@@ -165,7 +165,7 @@ void main() {
       );
       final before = buildPayload({...input, 'category': null});
       final after = buildPayload({...input, 'category': 'parking'});
-      // category 는 fine_estimate 계산에만 쓰이고(resolved.category 가 이미 entry_value 로 'parking'
+      // Category 는 fine_estimate 계산에만 쓰이고(resolved.category 가 이미 entry_value 로 'parking'
       // 을 알아내므로) payload 의 공개 'category' 필드·해시에는 영향이 없어야 한다.
       expect(before.containsKey('fine_estimate'), isFalse);
       expect(after.containsKey('fine_estimate'), isFalse);

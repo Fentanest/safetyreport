@@ -117,7 +117,7 @@ void main() {
       },
     );
   }
-  // UPLOAD 검수 P3-1: 개인 저장 뒤 공유 관측의 '개인 저장됨' 표시가 실패하면 삼키지 않고
+  // 개인 저장 뒤 공유 관측의 '개인 저장됨' 표시가 실패하면 삼키지 않고
   // 원래 오류 종류를 진단에 남기며, 공유 대기(sharingPending)로 돌려주고 재시도 의도를 둔다.
   test(
     'known final grant: a failed personal-save mark is recorded and leaves sharing pending',
@@ -371,7 +371,7 @@ void main() {
     },
   );
 
-  // D235: 공유 쪽이 정해졌는가에 따라 재시도 의도를 지우거나 남긴다.
+  // 공유 쪽이 정해졌는가에 따라 재시도 의도를 지우거나 남긴다.
   group('D235 sharing settled vs undetermined', () {
     File retryFile() => File('${f.dir.path}/retry.json');
     Future<Set<String>> intents() =>
@@ -498,7 +498,7 @@ void main() {
       expect(server, 0);
     });
 
-    // 검수 P2-2: 판정을 얻지 못하면 null이 아니라 이유를 가진 개인 전용 값이다. 그 값의
+    // 판정을 얻지 못하면 null이 아니라 이유를 가진 개인 전용 값이다. 그 값의
     // 수집은 공유 쪽을 정하지 않는다(연동 안 함으로 추정하지 않음, 재시도 의도 보존).
     test('collectionCaptureJudge: 설치된 서비스 우선, 없으면 좁은 판정, 저장소를 못 열면 이유를 가진 개인 전용 값', () async {
       SharingScope.resetForTest();
@@ -542,7 +542,7 @@ void main() {
     });
   });
 
-  // 총괄 결정(D225·D235, ③): `needs_foreground`는 "백그라운드에서 확인하지 못함"이라
+  // 총괄 결정: `needs_foreground`는 "백그라운드에서 확인하지 못함"이라
   // 서버 거부가 아니다. 보내기는 막힌 채로 두되(outbox·전송 0), 수집 판정은 원 grant의
   // 로컬 관측을 남긴다. 진짜 거부(철회·로그아웃·계정 불일치 등)는 그대로 journal 0이다.
   group('unconfirmed background check vs confirmed denial', () {

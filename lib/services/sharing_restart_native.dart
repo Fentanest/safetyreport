@@ -1,4 +1,4 @@
-// D274 "공유 새로 시작": native·OWNER 쪽 port의 Dart 면(설계 v4.5 §5.2 I0-2·I0-4). 재판정에 필요한 community
+// 공유 새로 시작: native·OWNER 쪽 port의 Dart 면(설계 v4.5 §5.2 I0-2·I0-4). 재판정에 필요한 community
 // 행은 별도 채널이 아니라 evidence v2 `communityRows`로 온다(B′).
 //
 // 채널은 `com.fentanest.app_file_storage/files`. 메서드 이름·인자 키·응답 키는 I0에 고정한 글자 그대로다.
@@ -103,7 +103,7 @@ sealed class NativeRestartEligibility {
     SharingRestartRefusal.quarantineUnfinished,
     SharingRestartRefusal.unsupportedSchema,
     SharingRestartRefusal.legacyAdoptionInProgress,
-    // R1 빈칸 결정(D274-R1-BLANKS-DECISION-fable.md A·D, D320): 계획이 없는 상태들 — planPhase·planBound 없음.
+    // 계획이 없는 상태들 — planPhase·planBound 없음.
     SharingRestartRefusal.recoveryPending,
     SharingRestartRefusal.archiveOrphan,
     SharingRestartRefusal.controlFamilyLost,

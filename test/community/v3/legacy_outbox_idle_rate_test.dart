@@ -1,4 +1,4 @@
-// D124 (U-C.local rate): the legacy scan must be skipped — no driver, unit or write — when it cannot change
+// The legacy scan must be skipped — no driver, unit or write — when it cannot change
 // anything, and its DDL initialization must run once per process/connection.
 import 'dart:convert';
 import 'dart:io';
@@ -167,7 +167,7 @@ void main() {
       await setDisposition(decision, due);
       expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now), isTrue, reason: '$decision due');
     }
-    // terminal verdicts never ask for a scan on their own
+    // Terminal verdicts never ask for a scan on their own
     for (final decision in ['sealed', 'closed_stored', 'closed_unsent']) {
       await setDisposition(decision, due);
       expect(await LegacyOutbox.scanNeeded(store.db, scope, now: now), isFalse, reason: '$decision is terminal');

@@ -1,7 +1,7 @@
-// M4 값 시험(티켓 흐름): 되돌리기는 직전 직접 확인의 일회용 티켓으로만 돈다.
+// 값 시험(티켓 흐름): 되돌리기는 직전 직접 확인의 일회용 티켓으로만 돈다.
 // 확인 취소·실패면 가져오기 함수 호출 0(DB 그대로, 새로고침 0 — hang이 아니라 값으로),
 // 성공이면 1회. 실제 화면 흐름 + 실제 issuer(가짜 backend)로 단언한다.
-// 변이(guard `if (revertTicket == null ...) return;` 삭제)를 죽인다.
+// 변이(guard `if (revertTicket == null...) return;` 삭제)를 죽인다.
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -37,7 +37,7 @@ class _Provider extends ReportProvider {
   void reevaluateDbOptimize() {}
 }
 
-/// 이 앱의 백업 파일(주인 = 시험 계정, 신고 s1 이름 [name]). D178 뒤 남은 입력은
+/// 이 앱의 백업 파일(주인 = 시험 계정, 신고 s1 이름 [name]). 남은 입력은
 /// 앱 백업뿐이다. 지금 DB는 주인 표식 말고는 바꾸지 않는다(백업 사본만 고친다).
 Future<void> _makeMobileBackup(String path, String name) async {
   await stampOwner(await LocalDbService.db);
@@ -217,7 +217,7 @@ void main() {
     );
     await confirmDialog(tester);
     expect(provider.refreshes, 0, reason: '취소면 되돌리기를 부르지 않는다');
-    // guard 제거 변이면 티켓 없이 진입해 거절 오류가 뜬다 — 진입 시도 자체가 없어야 한다.
+    // Guard 제거 변이면 티켓 없이 진입해 거절 오류가 뜬다 — 진입 시도 자체가 없어야 한다.
     expect(await _reportName(tester), 'B', reason: 'DB는 그대로다');
     expect(_sawText('되돌리지 못했어요'), isFalse);
   });

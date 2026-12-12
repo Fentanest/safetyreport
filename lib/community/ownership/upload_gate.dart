@@ -73,7 +73,7 @@ class OwnershipUploadGate {
        sqlRead = sqlRead ?? sql;
 
   /// How long an applied snapshot is trusted while the account stays allowed
-  /// and its control revision does not move (OWN-P2-A). A changed control
+  /// and its control revision does not move. A changed control
   /// revision refreshes at once.
   final Duration snapshotRefresh;
   final DateTime Function() clock;
@@ -241,8 +241,8 @@ class OwnershipUploadGate {
   Future<bool> accept(Map response, OwnershipControlSource source) =>
       _published(() => _accept(response, source));
 
-  /// Snapshot/control PUBLICATION and the final submit share one fence (D95
-  /// §3.3): a view is never published between a sender's last check and its
+  /// Snapshot/control PUBLICATION and the final submit share one fence:
+  /// a view is never published between a sender's last check and its
   /// raw submit.
   Future<T> _published<T>(Future<T> Function() f) =>
       PublicationFence.forDb(dbNamespace).exclusive(f);
@@ -256,7 +256,7 @@ class OwnershipUploadGate {
     final control = AccountUploadControl.parse(response['account_upload']);
     if (!control.blocked && source != OwnershipControlSource.status) {
       // An allowed control from a denial/receipt body is never a signing value
-      // nor an unlock, but it IS an observed lower bound (720-P2-B): no
+      // nor an unlock, but it IS an observed lower bound: no
       // snapshot below it may restore Ready.
       await _recordFloor(control.revision);
       return false;
@@ -362,10 +362,10 @@ class OwnershipUploadGate {
   String get _refreshKey => '$key:needs_refresh';
 
   /// How long one applied view may be used for NEW mutations without a newer
-  /// complete snapshot (D95 `validityDeadline`).
+  /// complete snapshot (`validityDeadline`).
   static const viewValidity = Duration(hours: 1);
 
-  /// D95 §2: the readiness of NEW mutations, read in one short guarded tx.
+  /// The readiness of NEW mutations, read in one short guarded tx.
   /// [OwnershipReady] exists only for a COMPLETE applied snapshot whose control
   /// is not older than the last authenticated control, with no refresh pending.
   Future<OwnershipReadiness> readiness() async {
@@ -463,7 +463,7 @@ class OwnershipUploadGate {
     return r is OwnershipReady ? r.view : null;
   }
 
-  /// D90 `account_control_revision` for a NEW signed mutation (null = hold):
+  /// `account_control_revision` for a NEW signed mutation (null = hold):
   /// only the applied complete snapshot's control; see [readiness].
   Future<String?> signingRevision() async =>
       (await appliedView())?.accountControlRevision;
@@ -484,10 +484,10 @@ class OwnershipUploadGate {
 
   String _receivedKey(String requestId) => '$key:received:$requestId';
 
-  /// D90 challenge `received` body pin: a durable request ID keeps the exact
+  /// Challenge `received` body pin: a durable request ID keeps the exact
   /// body (the ACR it was first built with) so every unknown-outcome retry
   /// replays identical bytes. Returns null when nothing is pinned; a pin with
-  /// [OwnershipReceivedPin.legacy] is the pre-D90 three-field shape.
+  /// [OwnershipReceivedPin.legacy] is the pre-three-field shape.
   Future<OwnershipReceivedPin?> receivedPin(String requestId) async {
     if (!await _outside()) return null;
     return sqlRead<OwnershipReceivedPin?>((tx) async {
@@ -656,7 +656,7 @@ class OwnershipUploadGate {
     return rows.isEmpty ? 0 : int.tryParse(rows.single['value'] as String) ?? 0;
   }
 
-  /// Local invalidation counter (EM-P2-B). A snapshot fetch records the value
+  /// Local invalidation counter. A snapshot fetch records the value
   /// when it STARTS; only a fetch that started at or after the latest
   /// `ownership_refresh_required` may lift the hold. An older, slower response
   /// is still applied as data but never restores Ready.
@@ -697,7 +697,7 @@ class OwnershipUploadGate {
         final at = m['at_ms'] as int;
         final seen = BigInt.parse(m['control'] as String);
         // An observed higher control (any source) makes the refresh due NOW —
-        // the same condition that holds readiness (455-P2-A).
+        // the same condition that holds readiness.
         if (await _floorIn(tx) > seen) return true;
         return (!ignoreRevision && control.revision > seen) ||
             clock().millisecondsSinceEpoch - at >=
@@ -710,7 +710,7 @@ class OwnershipUploadGate {
 
   String get _snapKey => '$key:snapshot';
 
-  /// Guarded atomic apply of a COMPLETE status snapshot (D88 §5): control and
+  /// Guarded atomic apply of a COMPLETE status snapshot: control and
   /// the exclusion/reupload lists commit in ONE transaction under the same
   /// owner/DB/login checks as [accept]. A blocked control is stored as-is; an
   /// allowed control releases only through here, so lists are never missing at
@@ -760,7 +760,7 @@ class OwnershipUploadGate {
         'value': snapshot.compact,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       // Only a fetch begun AFTER the latest invalidation lifts the hold.
-      // ... and only a snapshot not below the highest observed control (720-P2-B).
+      // ... and only a snapshot not below the highest observed control.
       if ((fetchEpoch == null || fetchEpoch >= await _epochIn(tx)) &&
           control.revision >= await _floorIn(tx)) {
         await tx.delete('meta', where: 'key=?', whereArgs: [_refreshKey]);
@@ -1007,7 +1007,7 @@ class OwnershipUploadGate {
   }
 }
 
-/// Exact body shape of one durable `received` request ID (D90).
+/// Exact body shape of one durable `received` request ID.
 class OwnershipReceivedPin {
   const OwnershipReceivedPin(String this.acr)
     : legacyShape = false,
@@ -1024,7 +1024,7 @@ class OwnershipReceivedPin {
       retired = true,
       unprepared = false;
 
-  /// A NEW local request ID whose body was never built nor sent (455-P2-B):
+  /// A NEW local request ID whose body was never built nor sent:
   /// durable proof that it is safe to prepare it from any Ready view later.
   const OwnershipReceivedPin.unprepared()
     : acr = null,

@@ -4,7 +4,7 @@ import '../server_palette.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
-/// 공용 빈 목록 / 오류 상태(SQ-U21). 대시보드 오류 화면(아이콘 · 제목 · 설명 · 동작)과 같은 구성이다.
+/// 공용 빈 목록 / 오류 상태. 대시보드 오류 화면(아이콘 · 제목 · 설명 · 동작)과 같은 구성이다.
 ///
 /// - 빈 상태: 흐린 아이콘 + 제목 + 설명(+ 선택 동작).
 /// - 오류 상태([SrEmptyState.error]): 오류 톤 아이콘 + 원문 상자(있으면) + "다시 시도" 버튼.

@@ -183,7 +183,7 @@ void main() {
     }
   });
 
-  // 검수 7회차 P3: 공유 다시 시작 안내가 막힌 이유로 보이는 게이트 상태도 할 일이 보이는
+  // 공유 다시 시작 안내가 막힌 이유로 보이는 게이트 상태도 할 일이 보이는
   // 쉬운 안내를 갖는다(기본 문구로 이유 없이 나오지 않게).
   test('gate states shown as a sharing-recovery block have app-owned messages', () {
     for (final code in const [

@@ -203,7 +203,7 @@ SharingStatusService assembleSharingStatus({
 
 /// 조립 입구(단일). 앱 시작·알림 진입·백그라운드 예약 작업·재시작의 모든 진입이
 /// 이 함수로 `SharingScope`를 넣는다. 설치 직후 제어 장치의 공유 bind가 붙을
-/// 자리다(통합 때 CONTROL 갈래가 붙인다 — 존재하지 않는 기호를 참조하지 않는다).
+/// 자리다(CONTROL 갈래가 붙인다 — 존재하지 않는 기호를 참조하지 않는다).
 Future<void> installSharingScope({
   required CommunityStore? store,
   required Future<GateState> Function() requireFreshSharing,
@@ -225,7 +225,7 @@ Future<void> installSharingScope({
 /// 백그라운드 예약 진입용 may-query (gate 객체 없이 로컬만 읽는다).
 /// 선택·과거 동의 기록이 없으면 206 요청·진단·상태 확인을 시작하지 않는다.
 /// 읽기에 실패하면 false로 덮지 않고 예외를 그대로 낸다 — 호출자는 "확인 못 함"을
-/// 재시도 쪽으로 닫는다(P2-5). 조용히 연동 안 함으로 바꾸지 않는다.
+/// 재시도 쪽으로 닫는다. 조용히 연동 안 함으로 바꾸지 않는다.
 Future<bool> mayQuerySharingBackground({
   Future<CommunityStore?> Function()? openStore,
 }) async {
@@ -265,7 +265,7 @@ SharingStatusService _precheckService(CommunityStore store) {
   );
 }
 
-/// 공유 판정 서비스가 설치되지 않은 isolate의 **수집 판정** 전용(D235).
+/// 공유 판정 서비스가 설치되지 않은 isolate의 **수집 판정** 전용.
 ///
 /// 로컬 선택 기록·폰에 기록된 최종 동의 근거만 읽는다(서버 요청 0). 돌려주는 값은
 /// [LocalCaptureJudge]만 구현하는 위임 객체라 `SharingStatusService`가 아니다 —
@@ -300,7 +300,7 @@ final class _LocalOnlyCaptureJudge implements LocalCaptureJudge {
 /// 수집(drain·동기화)에 넘길 판정: 이 isolate에 설치된 서비스가 있으면 그것, 없으면
 /// [backgroundCaptureJudge]. community 저장소를 열지 못하면 판정 원천이 없으므로
 /// 이유를 가진 [PersonalOnlyCapture]를 돌려준다 — 연동 여부를 추정하지 않는다(그 실행은
-/// 개인만 저장하고 공유 재시도 의도를 남긴다, D235). 원래 오류는 진단에 남긴다.
+/// 개인만 저장하고 공유 재시도 의도를 남긴다). 원래 오류는 진단에 남긴다.
 Future<LocalCaptureJudge> collectionCaptureJudge({
   Future<CommunityStore?> Function()? openStore,
 }) async {
@@ -339,7 +339,7 @@ Future<LocalCaptureJudge> collectionCaptureJudge({
 /// 로 구분한다(그 예약 작업은 이번에는 하지 않되 실패 사유는 호출자가 남긴다).
 /// 개인 작업(알림의 개인 수집 등)은 이것과 무관하게 돈다.
 /// 호출자: 백그라운드 진입점(알림·진단·예약). 받은 service로
-/// `isSharingActive` tear-off를 넘긴다(D204).
+/// `isSharingActive` tear-off를 넘긴다.
 enum HeadlessSharingOutcome {
   /// 서버가 공유 허용을 확인함. service 설치됨.
   installedActive,
@@ -859,7 +859,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
 /// 달라지면 그 관측의 공유 journal 생성을 막는다.
 /// 읽기 실패는 예외로 드러낸다(0으로 추정하지 않음).
 ///
-/// 저장 행이 깨져 이전 revision을 모르면(P2-17) 철회를 멈추지 않는다: 0으로 추정하지
+/// 저장 행이 깨져 이전 revision을 모르면 철회를 멈추지 않는다: 0으로 추정하지
 /// 않고, 지금까지 쓴 어떤 revision보다도 큰 값(현재 시각 ms — 지금까지의 값은 0부터
 /// 1씩 오른 작은 수이거나 앞선 이 경우의 더 이른 시각이다)으로 툼스톤을 남긴다.
 /// 고정된 관측은 revision이 달라지면 공유 발급이 막히므로, 철회가 확실히 반영된다.

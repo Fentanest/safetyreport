@@ -1,6 +1,6 @@
 // 실기기 없이 공식 앱용 API 로 신고를 다시 읽어, 포털로 넘어가는 사유를 확인하는 도구(읽기 전용).
 // 환경변수가 없으면 건너뛴다(일반 flutter test 에는 영향 없음).
-//   SR_NH_INPUT=<jsonl: {"id": 신고 ID, "previous": 포털 원문 envelope}>  SR_NH_ENV=<.env: ID·PW·PN>
+// SR_NH_INPUT=<jsonl: {"id": 신고 ID, "previous": 포털 원문 envelope}> SR_NH_ENV=<.env: ID·PW·PN>
 // 출력에는 신고 ID·본문·계정 값을 넣지 않는다: 순번, 사유 코드, 첨부 구조(개수·일치 수)만.
 import 'dart:convert';
 import 'dart:io';

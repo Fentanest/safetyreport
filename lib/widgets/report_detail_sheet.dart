@@ -76,7 +76,7 @@ void showReportDetailSheet(BuildContext context, Report report) {
   _showReportDetailSheetNow(context, report);
 }
 
-/// 목록용 열만 읽은 신고(SQ-P06)는 Standalone 로컬 DB 에서 한 건을 다시 읽어 상세를 연다.
+/// 목록용 열만 읽은 신고는 Standalone 로컬 DB 에서 한 건을 다시 읽어 상세를 연다.
 /// 다시 읽지 못하면(Client 로 바뀐 뒤 보관된 결과 등) 받은 내용 그대로 연다.
 Future<void> _showLoadedReportDetailSheet(
   BuildContext context,
@@ -113,7 +113,7 @@ void _showReportDetailSheetNow(BuildContext context, Report report) {
   showModalBottomSheet(
     context: context,
     isScrollControlled: true,
-    // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+    // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
     useSafeArea: true,
     builder: (_) => ReportDetailSheet(report: report),
   ).then((_) {
@@ -385,7 +385,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
   Widget build(BuildContext context) {
     final labelWidth = _labelColumnWidth(context);
     // 법규 링크: 개별 저장 키 + lawExact(통계 막대와 같은 소속 판정). 법규 검색 v2 를 모르는 Client 서버에는
-    // 예전처럼 저장 원문 값 하나(서버가 저장값 완전 일치로 찾는다). Provider 가 없는 단독 위젯은 개별 키.
+    // 저장 원문 값 하나만 쓴다(서버가 저장값 완전 일치로 찾는다). Provider 가 없는 단독 위젯은 개별 키.
     final lawKeys =
         context.read<ReportProvider?>()?.lawKeySearchSupported ?? true;
     final expired = attachmentsExpired(report.date);
@@ -449,7 +449,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
       initialChildSize: 0.6,
       maxChildSize: 0.95,
       minChildSize: 0.3,
-      // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+      // 손잡이는 테마(showDragHandle)가 그린다.
       builder: (_, sc) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         child: ListView(
@@ -470,7 +470,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
                 ),
                 if (report.status.isNotEmpty) ...[
                   const SizedBox(width: 10),
-                  // 대비 보정 배지(SQ-U13): 원색 글자 + 옅은 배경은 일부수용 등에서 AA 미달이었다.
+                  // 대비 보정 배지: 원색 글자 + 옅은 배경은 일부수용 등에서 AA 미달이었다.
                   StatusBadge.status(report.status, fontSize: 12),
                 ],
               ],
@@ -837,7 +837,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
   ];
   static const _labelFontSize = 13.0;
 
-  /// 라벨 열 폭: 현재 글자 배율로 가장 긴 라벨을 잰 폭(SQ-U12). 고정 82 는 "과태료/범칙금"이
+  /// 라벨 열 폭: 현재 글자 배율로 가장 긴 라벨을 잰 폭. 고정 82 는 "과태료/범칙금"이
   /// 값에 붙고 큰 글자에서 꺾였다. 너무 넓으면 [_DetailFieldRow] 가 라벨을 값 위로 올린다.
   double _labelColumnWidth(BuildContext context) {
     final style = DefaultTextStyle.of(
@@ -1013,7 +1013,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
 
     final tabIndex = provider.categoryToTabIndex(category);
     navigator.pop(); // close bottom sheet
-    // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
+    // 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
     pushReportDrillDown(
       navigator,
       filter: filter,
@@ -1079,7 +1079,7 @@ class _RawDetailAction extends StatelessWidget {
 }
 
 /// 아이콘 · 라벨 · 값 한 줄. 라벨 열은 [labelWidth] 로 맞추고, 그 폭이 줄 폭의 40%를 넘으면
-/// (좁은 화면·큰 글자) 라벨을 값 위로 올린다(SQ-U12).
+/// (좁은 화면·큰 글자) 라벨을 값 위로 올린다.
 class _DetailFieldRow extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -1143,7 +1143,7 @@ class _DetailFieldRow extends StatelessWidget {
   }
 }
 
-/// 동영상 조작 버튼의 터치 영역(SQ-U20). 아이콘은 22 그대로, 누르는 칸은 48dp.
+/// 동영상 조작 버튼의 터치 영역. 아이콘은 22 그대로, 누르는 칸은 48dp.
 const _kVideoButtonConstraints = BoxConstraints(
   minWidth: kMinInteractiveDimension,
   minHeight: kMinInteractiveDimension,
@@ -1182,7 +1182,7 @@ class _FullscreenVideoPageState extends State<_FullscreenVideoPage> {
   void dispose() {
     _hideTimer?.cancel();
     // 빈 목록 = 시스템 기본(자동 회전 설정을 따른다). portraitUp 으로 묶으면 앱을 다시 켤 때까지
-    // 가로 회전이 되지 않았다(SQ-U14).
+    // 가로 회전이 되지 않았다.
     SystemChrome.setPreferredOrientations(const []);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
@@ -1222,14 +1222,14 @@ class _FullscreenVideoPageState extends State<_FullscreenVideoPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 동영상 전체 화면은 테마와 무관하게 검은 바탕 + 흰 조작부로 고정한다(의미색 토큰 대상 아님, SQ-U23).
+    // 동영상 전체 화면은 테마와 무관하게 검은 바탕 + 흰 조작부로 고정한다(의미색 토큰 대상 아님).
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
           // 영상 — GestureDetector는 탭으로 컨트롤 토글/재생
           Positioned.fill(
-            // 화면 전체가 누르는 영역이므로 스크린리더 이름을 준다(SQ-U20).
+            // 화면 전체가 누르는 영역이므로 스크린리더 이름을 준다.
             child: Semantics(
               label: '동영상 화면',
               hint: '조작 막대 표시, 재생 또는 일시정지',
@@ -1269,7 +1269,7 @@ class _FullscreenVideoPageState extends State<_FullscreenVideoPage> {
                     );
                     return Container(
                       color: Colors.black54,
-                      // 가로 전체화면에서 노치·3버튼 내비 아래로 조작 막대가 들어가지 않게 한다(SQ-U14).
+                      // 가로 전체화면에서 노치·3버튼 내비 아래로 조작 막대가 들어가지 않게 한다.
                       child: SafeArea(
                         top: false,
                         minimum: const EdgeInsets.only(
@@ -2051,7 +2051,7 @@ class _VideoPlayerState extends State<_VideoPlayer>
     borderRadius: BorderRadius.circular(SrRadius.md),
     child: AspectRatio(
       aspectRatio: 16 / 9,
-      // 사진·영상 뷰어 바탕은 테마와 무관하게 검정 고정(SQ-U23).
+      // 사진·영상 뷰어 바탕은 테마와 무관하게 검정 고정.
       child: ColoredBox(
         color: Colors.black,
         child: _supportWait != null && _error

@@ -266,11 +266,11 @@ void main() {
           reason: name,
         );
       }
-      // R6-A1: the samples above never put a risky value (unsafe integer or
+      // The samples above never put a risky value (unsafe integer or
       // lone surrogate) together with a control character, so shrinking the
       // _needsWireValidation guard still passes. These combined supplements
       // keep the guard honest: the encoded text carries both the guard
-      // trigger (16-digit integer or \uD800-\uDFFF escape) and a control
+      // trigger and a control
       // escape, while the reference codecs still agree on the outcome.
       final combinedSupplements = <String, Object?>{
         'positive unsafe integer with controls': {

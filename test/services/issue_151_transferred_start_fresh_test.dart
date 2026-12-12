@@ -1,12 +1,12 @@
-// Issue 151 (D613): end-to-end host verification of transferred-device "start fresh"
+// Issue 151: end-to-end host verification of transferred-device "start fresh"
 // behavior after removing T2/T3 device-transfer quarantine initiation in 2.8.0.
 //
 // Covers:
 // - Scenario A: v2.7.6~v2.7.24 transferred (standalone_reports.db + SharedPreferences +
 //   undecryptable FlutterSecureStorage, no community.db, empty no_backup/).
-// - Scenario B: v2.7.5 transferred (Scenario A + community.db with db_incarnation /
+// - Scenario B: v2.7.5 transferred (Scenario A + community.db with db_incarnation
 //   auth_authority / context / source_journal, no creation_receipt, + community_native_work.xml,
-//   empty no_backup/) — including both B1 (V4 offerable path) and B2/B1-trap/pre-v10 dead-end
+// empty no_backup/) — including both (V4 offerable path) and V4b-trap/pre-v10 dead-end
 //   reproductions.
 // - Scenario C: existing upgraded phone with historical T2 manifest (moving / keysRecorded / complete).
 import 'dart:convert';
@@ -621,7 +621,7 @@ void main() {
         expect(storageCalls, isNot(contains('transferQuarantineBegin')));
         expect(storageArgs.last['allowSharedWork'], isTrue);
 
-        // D370 / legacy_adoption contract preserved.
+        // legacy_adoption contract preserved.
         final transfer = legacyTransferEvidenceFromF6(
           decision: outcome.decision,
           evidence: outcome.evidence,
@@ -720,7 +720,7 @@ void main() {
         expect(adoption, isA<LegacyAdoptionRejected>());
         expect(legacyAdoptionRefusalReason(adoption), 'legacy_trace_present');
 
-        // 5) Sub-case B1 (community_native_work.xml had recognized sharing work keys,
+        // 5) Sub-case (community_native_work.xml had recognized sharing work keys,
         //    so native refused freshGenesis and created a NONE plan → legacyAdoptionInProgress):
         //    V4 evaluateForSharingSetup() DOES offer "공유 새로 시작"!
         final b1Evidence = TransferEvidence.fromWire(
@@ -783,7 +783,7 @@ void main() {
           reason: 'Sub-case B1 offers V4 "공유 새로 시작" when db_incarnation & recognized work keys exist',
         );
 
-        // 6) Sub-case B1-trap 1a (V4 Step 1): v2.7.5 community.db WITHOUT meta.db_incarnation
+        // 6) Sub-case V4b-trap 1a (V4 Step 1): v2.7.5 community.db WITHOUT meta.db_incarnation
         //    and WITHOUT auth_authority rows is permitted by sharedHistoryRestartBlock (returns null),
         //    while a contradictory DB (auth_authority present without db_incarnation) stays refused.
         expect(
@@ -819,7 +819,7 @@ void main() {
           SharingRestartRefusal.sharedStoreUnreadable,
         );
 
-        // 7) Sub-case B2 DEAD END REPRODUCTION:
+        // 7) Sub-case DEAD END REPRODUCTION
         //    When community_native_work.xml is absent (or personal-only), CampaignControl.get()
         //    sees all-absent native audit → freshGenesis=true → creates a brand-new healthy
         //    never-bound campaign_control_v1.db (legacyRow=null).
@@ -903,7 +903,7 @@ void main() {
           final scopeRoot = p.join(noBackupRoot, 'creation-scope');
           Directory(scopeRoot).createSync(recursive: true);
 
-          // 1) Create a real CommunityStore schema, then strip db_incarnation &
+          // 1) Create a real CommunityStore schema, then strip db_incarnation
           //    creation_receipt (and either omit or leave empty auth_authority)
           //    to match a pre-incarnation v2.7.5-or-older transferred community.db.
           final seedScope = p.join(caseDir.path, 'seed_scope');
@@ -1342,7 +1342,7 @@ void main() {
             reason: label,
           );
           // Before CommunityAssembly runs, AuthCommitFenceBindings.sessionTransitions is null.
-          // With deterministic D256 permanent undecryptable evidence, resetForReauthentication
+          // With deterministic permanent undecryptable evidence, resetForReauthentication
           // clears the undecryptable store and marks v11 initialized instead of dead-ending on
           // AuthStorageWait.
           expect(AuthCommitFenceBindings.sessionTransitions, isNull);

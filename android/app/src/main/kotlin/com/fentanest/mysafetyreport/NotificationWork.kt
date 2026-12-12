@@ -45,14 +45,12 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
          * owner, or a new execution binding of the same queue (renewed login, grant, writer, policy, access
          * revision: [ClientGateGuard.configStamp], which leaves the last success time out) — may cut a waiting
          * retry short ([FRESH]). A refresh that only moved the last success time only makes sure some work
-         * exists ([KEEP]): a failed worker keeps its backoff. Before (fold 2026-11-09), every refresh replaced the
-         * waiting retry, so worker → community upload wake → community check → worker ran every few seconds all
-         * night, each run with its own Flutter engine. [NONE] / [KEEP] / [FRESH] are
+         * exists ([KEEP]): a failed worker keeps its backoff. [NONE] / [KEEP] / [FRESH] are
          * [NotificationIdentitySchedule] values.
          *
          * [FRESH] goes to [scheduleReplace], also while a worker runs: that run was bound to the old identity, so its
-         * result is void, and appending the new run behind it left the new run BLOCKED for the old run's whole retry
-         * wait (review notifbackoff-75526eb3). A binding the running worker commits itself ([ownCommit]) is not an
+         * result is void, and appending the new run behind it would leave the new run BLOCKED for the old run's whole
+         * retry wait. A binding the running worker commits itself ([ownCommit]) is not an
          * outside change: that worker already carries it, so nothing is scheduled.
          */
         fun identitySchedule(changedBinding: Boolean, active: Boolean, hasPending: Boolean, ownCommit: Boolean = false): NotificationIdentitySchedule = when {
@@ -63,7 +61,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
         }
 
         /**
-         * 새 답변 알림 도착(2026-10-12 redroid 실측): KEEP 만 쓰면 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
+         * 새 답변 알림 도착(redroid 실측): KEEP 만 쓰면 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
          * 새 알림이 묶여 그만큼 늦게 처리된다. 대기 중(ENQUEUED)이면 REPLACE 로 바로 다시 예약하고, 실행 중이면
          * APPEND_OR_REPLACE 로 끝난 직후 한 번 더 돌게 한다(실행 중 작업이 새 항목을 못 봤을 수 있으므로).
          */
@@ -104,7 +102,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
         }
 
         /**
-         * Client 인증 확인 갱신(WsService, 2026-10-17). [schedule] 의 KEEP 은 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
+         * Client 인증 확인 갱신(WsService). [schedule] 의 KEEP 은 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
          * 묶여 그동안 WebSocket 이 '인증 확인 후 서버에 다시 연결합니다' 에서 멈춘다. [scheduleFresh] 와 같은 규칙으로 바로 예약한다.
          * 호출 빈도는 WsService 가 제한한다.
          */

@@ -1,5 +1,5 @@
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-// D223 mapping of the old M1b joint-store tests:
+// Mapping of the old joint-store tests
 // - RETAINED: normal v3 state + source queue + correlation link + local marker
 //   use the SAME original native write context/SQL transaction; all rollback.
 // - RETIRED: campaign observeSignal/challenge enqueue are no longer products.

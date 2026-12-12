@@ -1,6 +1,6 @@
 import '../sharing_fixture.dart';
-// M1b/V2-B1 라우팅 매트릭스: 정식에서 v3 활성 이력이 없는 scope만 [2]에서 v2 유지.
-// 활성 scope는 [2]/광고 없음에서 v3 중단·재시도, legacy 0·봉인 불변. staging은 D24 고정 v3.
+// 정식에서 v3 활성 이력이 없는 scope만 [2]에서 v2 유지.
+// 활성 scope는 [2]/광고 없음에서 v3 중단·재시도, legacy 0·봉인 불변. staging은 v3로 고정.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -110,7 +110,7 @@ void main() {
         random: Random(1),
       );
 
-  // P3-A: 각 분기에 적재된 legacy 행을 깔고 행·상태·오류코드 불변 + HTTP 횟수를
+  // A: 각 분기에 적재된 legacy 행을 깔고 행·상태·오류코드 불변 + HTTP 횟수를
   // 직접 연결한다. namespace·귀속은 실제 전송 조건을 갖춘 값으로 둔다.
   // - 미활성 v2 분기: 적재행이 legacy HTTP로 전송된다 (라우팅 증명).
   // - 활성 v3 유지 분기: 적재행 불변 + legacy HTTP 0 (봉인).
@@ -163,7 +163,7 @@ void main() {
     ]);
     final r = await uploader().requestCommunityUpload('manual');
     // v2 lane 유지: v3 활성화 없음 + legacy HTTP 시도 있음 (v3 분기는 legacy 0).
-    // legacy mock이 500을 돌려주므로 결과는 legacy 경로의 cooldown이다.
+    // Legacy mock이 500을 돌려주므로 결과는 legacy 경로의 cooldown이다.
     expect(await store.meta('v3_activation:owner-1/d1'), isNull);
     expect(legacyCalls, greaterThan(callsBefore),
         reason: 'inactive scope sends stocked rows via legacy');
@@ -281,7 +281,7 @@ void main() {
       throw StateError('must not fetch in staging');
     };
     final r = await uploader().requestCommunityUpload('manual');
-    // staging v3 lane 진입: attestation 설정 부재로 cooldown에서 멈춘다.
+    // Staging v3 lane 진입: attestation 설정 부재로 cooldown에서 멈춘다.
     expect(r.result, 'cooldown');
     expect(fetchCalls, 0);
   });

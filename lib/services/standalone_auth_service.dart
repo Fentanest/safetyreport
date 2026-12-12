@@ -1044,7 +1044,6 @@ class StandaloneAuthService {
   }
 
   /// 토큰이 곧 만료되면 재로그인. 이미 진행 중인 재로그인이 있으면 그 결과를 기다린다
-  /// (예전에는 진행 중이면 바로 돌아와, 뒤따르는 동기화가 만료된 토큰으로 시작하고 로그인이 겹쳤다).
   static Future<void> refreshSessionIfNeeded({bool force = false}) async {
     if (!force && await isTokenValid()) return;
     await relogin();

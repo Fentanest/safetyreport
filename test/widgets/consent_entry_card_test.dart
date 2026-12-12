@@ -1,5 +1,5 @@
-// D219: 설정 카드는 연동 진입이 아니라 안내·철회만 한다. 옛 동의 진입
-// (공유 동의 확인·동의 내용 보기·다시 확인)은 지도 탭 흐름으로 옮겼다.
+// 설정 카드는 연동 진입이 아니라 안내·철회만 한다. 동의 확인·동의 내용 보기·다시 확인은
+// 지도 탭 흐름에 있다.
 // 공유 중인 폰의 섹션 동작은 community_share_card_test.dart가 맡는다.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

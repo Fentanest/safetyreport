@@ -147,7 +147,7 @@ void main() {
   tearDown(clearAuthProtocolAdapter);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
-  // MainActivity's secure-storage channel: a ready read clears the noBackup escape counter (D256).
+  // MainActivity's secure-storage channel: a ready read clears the noBackup escape counter.
   const nativeChannel = MethodChannel(
     'com.fentanest.mysafetyreport/secure_storage',
   );

@@ -23,7 +23,7 @@ import '../theme/sr_tokens.dart';
 /// 통계·지도·상세 시트에서 조건으로 좁혀 여는 드릴다운 목록.
 ///
 /// 앱 전체 공용 필터(`ReportProvider.filter`, 하단 신고내역 탭이 쓴다)를 바꾸지 않고
-/// 이 화면만의 [filter] 로 연다. 닫아도 신고내역 탭은 그대로다(SQ-U02).
+/// 이 화면만의 [filter] 로 연다. 닫아도 신고내역 탭은 그대로다.
 Future<void> pushReportDrillDown(
   NavigatorState navigator, {
   required ReportFilter filter,
@@ -256,7 +256,7 @@ class _ReportListScreenState extends State<ReportListScreen>
     );
   }
 
-  /// 칩 × — 그 조건 하나만 푼다. 드릴다운은 이 화면의 조건만, 하단 탭은 공용 조건을 바꾼다(SQ-U16).
+  /// 칩 × — 그 조건 하나만 푼다. 드릴다운은 이 화면의 조건만, 하단 탭은 공용 조건을 바꾼다.
   void _removeCondition(ReportFilterField field) {
     if (_isDrillDown) {
       setState(
@@ -281,7 +281,7 @@ class _ReportListScreenState extends State<ReportListScreen>
 
   @override
   Widget build(BuildContext context) {
-    // 이 화면이 그리는 값만 구독한다(SQ-P07). 분류 탭 목록은 LocalPagedReportList 가 자료 변경을 따로 본다.
+    // 이 화면이 그리는 값만 구독한다. 분류 탭 목록은 LocalPagedReportList 가 자료 변경을 따로 본다.
     context.select<ReportProvider, Object>(
       (p) => (
         p.filter,
@@ -443,7 +443,7 @@ class _ReportListScreenState extends State<ReportListScreen>
     String category,
     int tab,
   ) {
-    // 구서버(3분류, Astra #5): 안전신고·생활불편은 서버에 따로 조회할 길이 없다(옛 서버는 둘을
+    // 구서버(3분류): 안전신고·생활불편은 서버에 따로 조회할 길이 없다(옛 서버는 둘을
     // '기타'에 뒀다). 400 오류로 보이지 않고, 지금 상태를 알리는 빈 상태로 보인다.
     if ((category == 'safety' || category == 'living') &&
         provider.appMode == AppMode.server &&

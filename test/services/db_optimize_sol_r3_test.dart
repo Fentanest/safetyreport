@@ -1,12 +1,12 @@
-// Sol 3차 검수 지적 2건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
+// DB 최적화 결함 2건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
 //
 // 각 시험은 수정 전 코드에서 실패한다(확인 순서: lib/ 만 stash → 이 파일 실행 →
 // 실패 → 복원).
-// R3-1a·R3-1b: 수정 전 `reevaluateDbOptimize` 가 메모리 표시를 새 DB 기준으로
+// 수정 전 `reevaluateDbOptimize` 가 메모리 표시를 새 DB 기준으로
 //   다시 맞추지 않아 이전 DB 의 오류가 남는다(실행 실패).
-// R3-2: 수정 전 drain 예외 종료에서 `notifySyncFinished` 를 건너뛰어 보류가
+// 수정 전 drain 예외 종료에서 `notifySyncFinished` 를 건너뛰어 보류가
 //   시작되지 않는다(실행 실패).
-// R3-2b: SyncEngine 예외 종료 경로 확인용 — 수정 전후 동일하게 통과한다.
+// SyncEngine 예외 종료 경로 확인용 — 수정 전후 동일하게 통과한다.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

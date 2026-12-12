@@ -1,7 +1,7 @@
 import '../sharing_fixture.dart';
-// M4c: uploader → work_log begin 배선과 서버 W3 `/logs/join` matched 조건.
+// Uploader → work_log begin 배선과 서버 W3 `/logs/join` matched 조건.
 //
-// 결정표·불변식은 .team/status/sonnet-m1f.md 의 "M4c 배선·통합" 절(MW1~MW6).
+// 결정표·불변식은 MW1~MW6 절.
 // 서버 술어 근거: map-ops 4bcc1e5 `20261028125200_v3_console_read_dtos.sql:56-108`
 // (`ops.v3_diagnostics_join`). 서버를 실행하지 않고, 같은 4개 조건을 시험 안의
 // 순수 오라클로 평가해 클라이언트가 만든 키가 matched 조건을 만족/위반하는지
@@ -121,7 +121,7 @@ void main() {
         final fault = channelFault?.call(call.method, a);
         if (fault is Exception) throw fault;
         if (fault == 'lost') {
-          // response lost after the native side accepted the call
+          // Response lost after the native side accepted the call
           if (call.method == 'workLogBegin') begins.add(a);
           await channelHook?.call(call.method, a);
           return null;
@@ -341,8 +341,8 @@ void main() {
     final wireOfKeyed = begins[1]['correlation_run_id'] as String;
     final wirePreflight = '00000000-0000-4000-8000-000000000001';
     const attempt = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    // health 쪽 키: v3 lane이 세션 attempt를 prefs bridge로 게시하고 health가
-    // 같은 값을 읽는다(M1b). 이 값이 서버의 session.attempt_id와 같아야 한다.
+    // Health 쪽 키: v3 lane이 세션 attempt를 prefs bridge로 게시하고 health가
+    // 같은 값을 읽는다. 이 값이 서버의 session.attempt_id와 같아야 한다.
     await publishV3Correlation(
         owner: 'owner-1', runId: k, attemptId: attempt, sessionId: 'sess-1');
     final prefs = await SharedPreferences.getInstance();
@@ -350,7 +350,7 @@ void main() {
         healthAttemptIdFromCorr(prefs.getString(v3CorrelationPrefsKey('owner-1'))),
         attempt);
     // 서버가 받는 행: work_log row.run_id(K, preflight wire), envelope/receipt run_id(K),
-    // health.attempt_id = 세션 attempt (M1b publishV3Correlation).
+    // health.attempt_id = 세션 attempt.
     String join({
       Set<String>? wl,
       Set<String>? rc,
@@ -580,7 +580,7 @@ void main() {
       final r = await uploader().requestCommunityUpload('manual');
       expect(r.result, 'sent');
       expect(runtime, 1);
-      // the native side did get the keyed begin once; it is never retried
+      // The native side did get the keyed begin once; it is never retried
       expect(begins.where((b) => b['correlation_run_id'] != null), hasLength(1));
     });
   });

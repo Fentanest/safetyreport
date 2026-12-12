@@ -57,7 +57,7 @@ class _SunwiSectionState extends State<SunwiSection>
   bool _requestInFlight = false;
   Timer? _autoPageTimer;
 
-  /// 자동 넘김은 보일 때만 돈다(SQ-P10): 숨은 탭·덮인 화면은 TickerMode 가 꺼지고,
+  /// 자동 넘김은 보일 때만 돈다: 숨은 탭·덮인 화면은 TickerMode 가 꺼지고,
   /// 앱이 백그라운드(hidden/paused)면 생명주기로 멈춘다.
   bool _tickerEnabled = true;
   bool _appVisible = true;
@@ -108,7 +108,7 @@ class _SunwiSectionState extends State<SunwiSection>
     }
   }
 
-  /// build 에서 부른다(context.select 는 build 안에서만 쓸 수 있다). 새로고침 신호와 모드만 구독한다(SQ-P07).
+  /// build 에서 부른다(context.select 는 build 안에서만 쓸 수 있다). 새로고침 신호와 모드만 구독한다.
   void _watchProvider(BuildContext context) {
     final (nonce, _) = context.select<ReportProvider, (int, AppMode)>(
       (p) => (p.sunwiRefreshNonce, p.appMode),
@@ -315,7 +315,7 @@ class _SunwiSectionState extends State<SunwiSection>
 
   @override
   Widget build(BuildContext context) {
-    // 값을 쓰지 않던 전체 구독을 새로고침 신호·모드 구독으로 좁힌다(SQ-P07).
+    // 값을 쓰지 않던 전체 구독을 새로고침 신호·모드 구독으로 좁힌다.
     _watchProvider(context);
     final children = _buildChildren();
 

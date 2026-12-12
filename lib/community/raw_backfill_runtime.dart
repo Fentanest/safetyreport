@@ -158,7 +158,7 @@ class RawBackfillRuntime {
     _timer = null;
   }
 
-  /// 2-3: 새 버전 첫 실행에 한 번 멈춘 run 을 푼다(완료 표시가 있으면 아무것도 하지 않는다).
+  /// 새 버전 첫 실행에 한 번 멈춘 run 을 푼다(완료 표시가 있으면 아무것도 하지 않는다).
   static Future<void> _unstick(CommunityStore store, SharingWorkAdmission admission) async {
     try {
       if (await unstickRawBackfill(store, current: admission.current) != null) changed.value++;
@@ -285,7 +285,7 @@ class RawBackfillRuntime {
     return out;
   }
 
-  /// 보류와 업로드 확인 대기만 남은 run 을 다시 깨우는 가장 긴 간격(R1-3).
+  /// 보류와 업로드 확인 대기만 남은 run 을 다시 깨우는 가장 긴 간격.
   static const holdsWaitingWake = Duration(minutes: 10);
 
   /// Delay until the next slice, or null when nothing needs to run by itself.
@@ -312,7 +312,7 @@ class RawBackfillRuntime {
       case 'holds':
         // 보류만 남음: 가장 이른 보류 시각에 깨운다(15초 하한, 24시간 상한).
         // 보류 + 업로드 확인 대기(queued)만 남음(진행할 채우기 없음): 확인 결과는 업로더가 받아 오므로
-        // 다음 깨움 = min(가장 이른 보류 시각, 10분) — 15초마다 WorkManager·status 를 돌리지 않는다(R1-3).
+        // 다음 깨움 = min(가장 이른 보류 시각, 10분) — 15초마다 WorkManager·status 를 돌리지 않는다.
         final run = marker['run_id'] as String?;
         if (run == null) return null;
         final items = SqliteBackfillItems(store, () async {});
@@ -441,7 +441,7 @@ class RawBackfillRuntime {
         (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false)) {
       return null;
     }
-    // 필수 버전 잠금(6절): 1회 전송을 하지 않는다(marker 는 그대로 — 업데이트 뒤 이어 간다).
+    // 필수 버전 잠금: 1회 전송을 하지 않는다(marker 는 그대로 — 업데이트 뒤 이어 간다).
     if ((await UpdateRequirement.load(prefs)).locked) {
       await BackfillProgress.report(store, background: background);
       return null;
@@ -651,7 +651,7 @@ class RawBackfillRuntimeBackend
   /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
   /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
   /// 고정된 origin을 돌려준다 — B단계가 fetch 전 이것을 고정하고 저장 직전에
-  /// 재확인한다(받는 도중 바뀐 grant로 관측을 만들지 않는다, D212).
+  /// 재확인한다(받는 도중 바뀐 grant로 관측을 만들지 않는다).
   /// 값 대조는 전송 담당과 같은 helper(`sameGrantObservationScope`)로 한다.
   /// 판정·읽기 실패, 근거 없음(none/unavailable)은 `origin_unavailable`,
   /// helper 불일치는 `grant_changed`로 닫는다(항목은 hold, 완료로 치지 않는다).
@@ -757,7 +757,7 @@ class RawBackfillRuntimeBackend
   /// `_lastIsSyncing`/`_lastRebuildPending` 을 null 로 덮지 않는다). 시험에서 바꾼다.
   @visibleForTesting
   static void Function() optimizeStarter = () {
-    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다.
     unawaited(() async {
       await DbOptimize.maybeStart(
         sharing: await collectionCaptureJudge(),
@@ -772,7 +772,7 @@ class RawBackfillRuntimeBackend
 
   @override
   Future<bool> optimizationReady() async {
-    // 일반 크롤·자동 동기화·사진 작업과 동시에 돌지 않는다(PC·계획 7-2).
+    // 일반 크롤·자동 동기화·사진 작업과 동시에 돌지 않는다(PC·계획).
     if (generalWorkRunning()) return false;
     if (DbOptimize.isRunning || DbOptimize.blocksSync) return false;
     // 보류만 남은 최적화(재시도 시각 대기)는 준비 완료로 본다.
@@ -830,7 +830,7 @@ class RawBackfillRuntimeBackend
         for (final row in rows) {
           final id = row['C_NO'].toString();
           ids.add(id);
-          // D528: 지도 공개 적격(답변 완료)만이 아니라 전 상태 신고가 백업 대상이다.
+          // 지도 공개 적격(답변 완료)만이 아니라 전 상태 신고가 백업 대상이다.
           eligible.add(id);
           // Only the keys the detail parser reads from a list row.
           _listItems[id] = {
@@ -963,7 +963,7 @@ class RawBackfillRuntimeBackend
   Future<Map<String, dynamic>> prepare(String id) async {
     await check();
     final gate = sharing;
-    // 받기 시작할 때의 grant를 고정한다(D212). B단계가 저장 직전에 재확인한다.
+    // 받기 시작할 때의 grant를 고정한다. B단계가 저장 직전에 재확인한다.
     final fixed = await _fixedOrigin(gate);
     final deleted = await store.db.rawQuery(
       "SELECT 1 FROM source_journal WHERE source_report_id=? AND dataset_key IS ? AND contributor_fingerprint IS ? AND blocked_reason IN ('deleted_by_user','deleted','blocked:deleted') LIMIT 1",
@@ -1002,7 +1002,7 @@ class RawBackfillRuntimeBackend
         await pause();
         final session = await SyncEngine.openCommunitySession();
         final listItem = await _listItem(id, row);
-        // 저장 직전 원 grant 재확인(D212): 받는 도중 바뀌었으면(철회·재동의)
+        // 저장 직전 원 grant 재확인: 받는 도중 바뀌었으면(철회·재동의)
         // 공유 발급 0. 개인 저장은 B단계 뒤의 기존 경로 그대로.
         final rechecked = await gate.recheckLocalCaptureOrigin(
           fixed,
@@ -1054,7 +1054,7 @@ class RawBackfillRuntimeBackend
         'unfilled': 1,
       };
     }
-    // D528: 비완료(처리 중·취하·이송·보완요청·기타)도 원문 백필 대상이다.
+    // 비완료(처리 중·취하·이송·보완요청·기타)도 원문 백필 대상이다.
     // 적격 여부는 로컬 메타일 뿐 백필 차단 사유가 아니다.
 
     // C: run-level 실패는 현재 신고에서 중단한다. item-level만 종류를 기록하고 계속한다.
@@ -1251,7 +1251,7 @@ class RawBackfillRuntimeBackend
     }
     // 근거 없는 stored raw는 새 grant로 강제 enqueue하지 않는다: 같은 grant의
     // 기존 관측·요청이 있을 때만(채택·보충·receipt 복구) 진행하고, 없으면 막는다.
-    // 값 대조는 전송 담당과 같은 helper로 한다. 새 grant의 자료는 D206 전체
+    // 값 대조는 전송 담당과 같은 helper로 한다. 새 grant의 자료는 전체
     // 동기화의 새 관측으로만 만든다.
     {
       final scope = activeScope!;
@@ -1327,7 +1327,7 @@ class RawBackfillRuntimeBackend
     });
     await check();
     if (result.eventId == null) {
-      // D528: 비완료 상태는 더 이상 'not_eligible' 차단 사유가 아니다. 이벤트가
+      // 비완료 상태는 더 이상 'not_eligible' 차단 사유가 아니다. 이벤트가
       // 없으면 사용자가 지운 신고뿐이므로 그때만 제외로 기록한다.
       final gone = await store.db.rawQuery(
         "SELECT 1 FROM source_journal WHERE source_report_id=? AND blocked_reason='deleted_by_user' LIMIT 1",
@@ -1551,7 +1551,7 @@ class RawBackfillRuntimeBackend
 
   @override
   Future<void> wakeUpload() async {
-    // 중지(점검)·필수 버전 잠금 중에는 깨우지 않는다(CLIENT-RULES 3절).
+    // 중지(점검)·필수 버전 잠금 중에는 깨우지 않는다.
     if (UpdateRequirement.isLocked || await UploadPause.isPaused(store)) return;
     if (background) {
       await reserveCommunityUploadWake();

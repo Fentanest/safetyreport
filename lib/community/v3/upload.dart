@@ -32,7 +32,7 @@ export 'settlement.dart';
 // contracts/community-ingest-v3/event.schema.json
 const maxV3SourceRevision = 9007199254740991;
 
-/// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
+/// 복구 batch의 소유 lane·generation namespace (handoff).
 ///
 /// namespace는 현재 전송 worker가 아니라 검증된 원본 batch에서 복원한다.
 /// signed canonical 바이트의 일부인 purpose·campaign_generation을 보므로,
@@ -75,7 +75,7 @@ class V3Upload {
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
-  /// D88 local rules (own exclusions, owed re-read revision floors). Null =
+  /// Local rules (own exclusions, owed re-read revision floors). Null =
   /// read them from the current auth unit's applied snapshot, if any.
   final Future<OwnershipLocalRules?> Function()? ownershipRules;
   final Future<void> Function()? freshnessCheckpoint;
@@ -111,7 +111,6 @@ class V3Upload {
   /// `'campaign:'` 등 목적별 접두로 분리한다. 같은 report라도 lane이
   /// 다르면 head/event_id를 공유하지 않으므로, normal head를 campaign이
   /// 재사용해 purpose가 섞이는 일이 없고, 기존 signed event를 변조하지도
-  /// 않는다 (P2-A).
   final String headNamespace;
 
   /// Durable v3 lane run id for this (account, dataset, local, generation).
@@ -142,7 +141,7 @@ class V3Upload {
         : NormalProductAuthority.renewingUploadLease(renew, write);
   }
 
-  /// D88 reupload floors for this run (source key -> minimum source revision).
+  /// Reupload floors for this run (source key -> minimum source revision).
   Map<String, OwnershipOwedReupload> _reuploadOwed = const {};
   RetiredProductOrigins? _retiredOrigins;
 
@@ -176,7 +175,7 @@ class V3Upload {
             candidate?['supplement_sha256'] == suppSha
         ? compactV3JournalEvidence(candidate!)
         : null;
-    // guard 조회는 새 UUID/revision 할당 전에 수행한다 (v3 §3.1).
+    // guard 조회는 새 UUID/revision 할당 전에 수행한다 (v3).
     // candidate revision을 올린 사실은 새 관측의 근거가 아니다.
     {
       final guardKey = quarantineGuardKey(
@@ -203,7 +202,7 @@ class V3Upload {
         // attested로 확인됐을 때만 신규 intent를 허용한다. 단순히 현재
         // input과 raw가 같거나 나중에 ACK를 읽었다는 사실을 증거로 삼지
         // 않는다. journal revision 증거는 선택 행과 content 결합까지 확인
-        // 하는 쪽에서 다룬다 (v3 §3a).
+        // 하는 쪽에서 다룬다 (v3 a).
         final unresolved = await v3UnresolvedIntents(state, guardKey);
         if (unresolved.isEmpty) {
           // I8: an inconsistent summary is not proof of release.
@@ -256,7 +255,7 @@ class V3Upload {
     final headKey = 'head:$headNamespace${rawEvent['source_report_id']}';
     final head = await state.read(headKey);
     // 서버 identity 공간((owner,dataset,source_report_key,writer_epoch))
-    // 단조성 floor (P2-A): 목적/세대별 immutable event 저장(head)과
+    // 단조성 floor: 목적/세대별 immutable event 저장(head)과
     // source 전체의 단조 revision 관리(rev 행)를 분리한다. 다른 lane이 이미
     // 보낸 revision보다 뒤로 가는 event는 만들지 않는다. 서버는 낮은
     // revision을 stale_ignored로 버리므로, 뒤로 가면 후속 변경이 무시된다.
@@ -357,7 +356,7 @@ class V3Upload {
       // 동일 content 신규 input은 head가 격리 head가 아닐 때만 정상 규칙으로
       // 새 id·floor+1을 받는다. 같은 event의 부활은 없고, 옛 event는 계속
       // inactive이며 marker 해제는 명시적 repair 또는 M1d 검증 resolution만으로
-      // 한다 (v3 §3.5, §2 Skip).
+      // 한다 (v3 Skip).
       final headEvent = (h['event'] as Map);
       final headId = headEvent['event_id'];
       if (headId is String && await v3IsInactive(state, headId)) {
@@ -376,7 +375,7 @@ class V3Upload {
             witness['journal_revision'] == null;
       }
       if (!unlinkedHead) {
-        // head 재사용 때 floor 복구 (P2-A): head durable 저장 뒤 floor write가
+        // head 재사용 때 floor 복구: head durable 저장 뒤 floor write가
         // 중간에 실패한 상태(DB reopen 등)에서도 단조성을 복구한다.
         // 같은 바이트 멱등 재전송은 복구 후 같은 event를 돌려준다.
         final headRevReuse = (h['revision'] as int?) ?? 0;
@@ -664,12 +663,12 @@ class V3Upload {
     // manifest revision 확정값 (source_report_id -> revision).
     // campaign은 journal 검증 revision을 그대로 싣는다 (head+1이 아님).
     Map<String, int>? revisionOverrides,
-    // 이미 조회된 receipt의 재조회를 건너뛴다 (P2-D campaign slice 모드).
+    // 이미 조회된 receipt의 재조회를 건너뛴다 (campaign slice 모드).
     // false면 각 receipt를 최초 1회만 조회하고, due 따라잡기(_pollDueReceipts)
     // 도 생략한다. 재조회는 일반 lane 실행·due 스케줄에 맡기고 slice 예산을
     // 독점하지 않는다. 미확인 ACK(ack만 있고 receipt 없음)은 계속 조회한다.
     // 파싱 결과를 완료로 바꾸거나 canonical 요청을 버리지 않는다.
-    // 일반 lane 기본값은 true(기존 동작 유지)다.
+    // 일반 lane 기본값은 true다.
     bool pollStoredReceipts = true,
     List<V3QueueObservation> observations = const [],
     String? accountId,
@@ -759,7 +758,7 @@ class V3Upload {
     }
   }
 
-  /// D90: the revision signed into every NEW envelope. null = hold (no
+  /// The revision signed into every NEW envelope. null = hold (no
   /// applied complete snapshot / refresh pending): nothing is signed. A
   /// transport that is not ownership-aware (tests/tools) has no gate to ask.
   Future<AppliedPin?> _signingPin() async {
@@ -822,7 +821,7 @@ class V3Upload {
         ownershipHold = error;
       }
     }
-    // D88: rules are read AFTER the ownership check so a release/refresh done
+    // Rules are read AFTER the ownership check so a release/refresh done
     // by it (new exclusions, owed re-reads) governs this very run, then
     // exclusions leave the inputs before any event/head/ACK exists (all lanes).
     // The ONE entrance for the own snapshot of an allowed account on the lane:
@@ -1725,7 +1724,7 @@ class V3Upload {
         String? attemptToken;
         try {
           if (body == null) {
-            // D90: no session/sequence/signature before an applied complete
+            // No session/sequence/signature before an applied complete
             // snapshot supplies the revision; the stored state stays as is.
             final renewal = renewalOrigins[id];
             final stored = await step(
@@ -3524,7 +3523,7 @@ class V3Upload {
                     : null,
                 '_binding': v3Hash(tracking?['binding']),
                 '_next_poll_ms': ?p.nextMs,
-                // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
+                // 인계 정보 (handoff): 소유 lane·generation namespace를
                 // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
                 // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
                 // due 재조회는 저장된 값에서 가져온다.
@@ -3681,7 +3680,7 @@ class _ReceiptQuery {
   final Map<String, Object?> event;
   final String receiptId;
 
-  /// 이 receipt가 속한 lane·generation head namespace (P2-A handoff).
+  /// 이 receipt가 속한 lane·generation head namespace (handoff).
   /// fresh 조회는 소유 batch·worker에서, due 조회는 저장된 인계 정보에서
   /// 가져온다.
   final String headNamespace;

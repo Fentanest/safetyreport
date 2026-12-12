@@ -378,7 +378,7 @@ class _BoundedDuplicateRebuild {
     final previous = _staging[db];
     if (previous != null) await _clearStaging(db, previous);
     // A private-root temporary folder (the app cache on Android): Directory.systemTemp is the code cache
-    // there, which the native file storage refuses (S20 B2 기기 보완: DB 복원 failed here).
+    // there, which the native file storage refuses (DB 복원 failed here).
     final staging = await DatabaseFiles.temporary('sr_duplicate_stage_');
     _staging[db] = staging;
     Object? failure;

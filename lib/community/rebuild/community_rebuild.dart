@@ -118,7 +118,7 @@ class RebuildEngine {
   const RebuildEngine({this.judge = collectionCaptureJudge});
 
   /// 수집 판정을 얻는 곳(실행 때 읽는다). 기본은 이 isolate의 판정 —
-  /// 설치된 공유 판정 서비스, 없으면 로컬 기록만 읽는 좁은 판정(D235).
+  /// 설치된 공유 판정 서비스, 없으면 로컬 기록만 읽는 좁은 판정.
   /// 비어 있을 수 없다: 판정 없이 도는 다시 불러오기는 없다.
   final Future<LocalCaptureJudge> Function() judge;
 
@@ -413,7 +413,7 @@ class CommunityRebuild extends ChangeNotifier {
       };
 
   /// 구판이 공유 `community.db` 에 남긴 같은 범위의 상태를 개인 상태로 한 번 인계하고, 인계가 확정되면 그 구판 공유 행을
-  /// 정리한다(이슈 152, 검토서 「구판 권위 이관」·검수 P1-3·P2-1).
+  /// 정리한다(검토서 「구판 권위 이관」).
   /// - 인계 대상: 현재 공유 dataset 의 job·items·확인·증거, 직전 dataset 의 2.6.0 전체 재동기화 완료(`dataset_history`,
   ///   `72c1a0a20`), 구판 `pc_import_current:<dataset>` 복원 면제.
   /// - 확정 지점: 개인 tx 의 run·항목·확인·면제·`adopted` 식별자 commit. 그 뒤에는 개인 원천으로만 판정한다.
@@ -739,7 +739,7 @@ class CommunityRebuild extends ChangeNotifier {
   ) => _admitted(() => _writeWithShared(body));
 
   /// 개인 배타권을 얻은 뒤 [inner] 를 한다. 다른 일꾼이 쥐고 있으면 [exclusiveWait] 동안 기다리고, 그래도 못 얻으면
-  /// [RebuildJudgmentPending] 이다 — "신규 run 필요"나 안내 재표시로 확정하지 않는다(검수 P2-2).
+  /// [RebuildJudgmentPending] 이다 — "신규 run 필요"나 안내 재표시로 확정하지 않는다.
   Future<T> _admitted<T>(Future<T> Function() inner) async {
     if (_leaseHeld) return inner();
     final waited = Stopwatch()..start();
@@ -810,7 +810,7 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   /// 전체 재동기화는 공유 dataset 만 돌린다. 다시 불러오기 상태는 개인 세대에 묶여 있어 그대로 이어진다
-  /// (이전에는 공유 dataset ID 가 범위에 있어 완료를 새 ID 로 옮겨 적어야 했다 — 이슈 152 원인).
+  /// (이전에는 공유 dataset ID 가 범위에 있어 완료를 새 ID 로 옮겨 적어야 했다 — 원인).
   static Future<String> rotateForFullResync(
     CommunityStore store, {
     required String sourceNamespace,
@@ -1076,7 +1076,7 @@ class CommunityRebuild extends ChangeNotifier {
     _cancelReason = null;
     // Set the single-flight future before any callback or database await.
     // 백그라운드 작업으로 등록한다: 진행 중(백업·수집·반영 전 단계)에는 DB 백업·복원·서버 DB 가져오기·신고 지우기가
-    // 기존 규칙(`DbBusyException`)으로 거절되고, 그런 파일 교체가 진행 중이면 끝날 때까지 시작하지 않는다(무결성 §3-1).
+    // 기존 규칙(`DbBusyException`)으로 거절되고, 그런 파일 교체가 진행 중이면 끝날 때까지 시작하지 않는다(무결성).
     final operation = Future<bool>.microtask(
       () => LocalDbService.runBackgroundWork(
         () => _execute(confirmedBy, acceptGaps),
@@ -1484,7 +1484,7 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   /// 개인 완료 뒤 공유 쪽에 원 run 의 게시 근거만 남기고 기존 업로드 wake 를 부른다. 실패는 개인 완료를 되돌리지 않고
-  /// 개인 `publish` 근거(`pending`)가 남아 있어 다음 기동·주기 작업이 다시 시도한다(이슈 152, 검토서 5).
+  /// 개인 `publish` 근거(`pending`)가 남아 있어 다음 기동·주기 작업이 다시 시도한다.
   /// 공유 staging 이 없으면(공유 DB 교체·새 DB) 게시할 것이 없으므로 근거를 남기지 않고 `none` 으로 닫는다.
   Future<void> _reconcilePublication(String runId) async {
     try {
@@ -1689,7 +1689,7 @@ class CommunityRebuild extends ChangeNotifier {
   Future<RebuildBackupResult> _doBackup(String runId) async {
     final original = _job?['backup_ref'] as String?;
     if (original != null && _job?['backup_check'] == 'ok') {
-      // 같은 이름의 다른 정상 SQLite 로 바뀐 백업은 받지 않는다: 기록한 digest 와 같아야 한다(검수 P2-3).
+      // 같은 이름의 다른 정상 SQLite 로 바뀐 백업은 받지 않는다: 기록한 digest 와 같아야 한다.
       final expected = _job?['backup_sha256'] as String?;
       if (_backupOverride != null ||
           (await _validBackup(original) &&

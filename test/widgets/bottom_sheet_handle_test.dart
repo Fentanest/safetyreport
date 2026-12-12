@@ -1,4 +1,4 @@
-// SQ-U07: 테마가 모든 바텀시트에 손잡이를 켜므로(showDragHandle) 시트가 손잡이를 또 그리지 않는다.
+// 테마가 모든 바텀시트에 손잡이를 켜므로(showDragHandle) 시트가 손잡이를 또 그리지 않는다.
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';

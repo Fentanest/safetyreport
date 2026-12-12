@@ -41,7 +41,7 @@ class CommunityRebuildScreen extends StatefulWidget {
   final CommunityServerRebuildClient? serverClient;
   final Future<void> Function()? onDone;
 
-  /// D219: 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
+  /// 개인 재수집에는 로그인이 필요 없다(공유와 분리). 공유 쪽이 준비되지
   /// 않았으면 지도 탭 안내만 보이고 로그인 화면을 열지 않는다.
   /// 연동으로 들어가는 길은 지도 탭 버튼 하나뿐이다.
   static const String mapTabSharingNotice =
@@ -200,7 +200,6 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
           _permissionRequired = false;
         });
         // 서버가 초기화 필요 없음(완료했거나 새 설치)이라고 하면 이 화면에 머물지 않는다.
-        // 예전엔 완료된 서버에서도 앱을 켤 때마다 시작 버튼을 눌러야 했다.
         if (res.data?['required'] == false) await widget.onDone?.call();
       } else if (_handleRecovery(res, token: token)) {
         return;
@@ -463,7 +462,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
                       : '진행 건수 확인 중...',
                   style: const TextStyle(fontSize: 12.5),
                 ),
-                // D217: 개인 완료와 공유 진행을 따로 보인다. 공유 줄은
+                // 개인 완료와 공유 진행을 따로 보인다. 공유 줄은
                 // 연동한 폰에만 보인다(서버 요청 0 — 로컬 판정만 읽음).
                 FutureBuilder<bool>(
                   future: _mayQuerySharing,
@@ -589,7 +588,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     }
     if (_recoveryCode != null) {
       if (_recoveryCode == 'user_token_required') {
-        // D219: 로그인 화면을 열지 않는다. 연동 진입은 지도 탭 버튼 하나뿐이다.
+        // 로그인 화면을 열지 않는다. 연동 진입은 지도 탭 버튼 하나뿐이다.
         return const Text(
           CommunityRebuildScreen.mapTabSharingNotice,
           style: TextStyle(fontSize: 13, height: 1.5),
@@ -675,7 +674,7 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
     );
   }
 
-  /// D217 공유 진행 한 줄. 개인 결과와 섞지 않고, 성공을 꾸미지 않는다.
+  /// 공유 진행 한 줄. 개인 결과와 섞지 않고, 성공을 꾸미지 않는다.
   /// 쉬운 말로, 가짜 성공 금지(공유 줄은 연동한 폰에만 보인다).
   String _sharingLine(RebuildSharingProgress progress) =>
       switch (progress.phase) {

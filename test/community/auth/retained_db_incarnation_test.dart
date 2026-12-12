@@ -125,7 +125,7 @@ void main() {
                 },
               );
             }),
-            // dcf1cb38: the missing local UUID is reported as a replaced-DB
+            // The missing local UUID is reported as a replaced-DB
             // observation (db_replaced) that also notifies the live control
             // scope — still refused before any SQL, still creates nothing.
             throwsA(
@@ -232,7 +232,7 @@ void main() {
           expect(bound, isNotEmpty);
           // Replace the local UUID while the host still binds the old one.
           // The installation boundary reveals the original db_unverified
-          // (lane repair 1a3e3d04): the SQL mismatch observation and its
+          // the SQL mismatch observation and its
           // failed native notification are preserved as notificationFailure,
           // and the teardown keeps the original pending duty instead of
           // masking them (UnitCleanupPending chain).

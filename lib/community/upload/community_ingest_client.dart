@@ -62,7 +62,7 @@ class CommunityIngestClient {
       if (!abort.isCompleted) abort.complete();
     });
     try {
-      // D100: ALWAYS through the egress; no gate = no ownership enforcement
+      // ALWAYS through the egress; no gate = no ownership enforcement
       // (tools/tests) but the same permit/registry/cloud admission path.
       final response = await _viaEgress(
         ownership,
@@ -100,7 +100,7 @@ class CommunityIngestClient {
     }
   }
 
-  /// D95: prepare (cooldown/probe lease, token, budget) -> fenced synchronous
+  /// Prepare (cooldown/probe lease, token, budget) -> fenced synchronous
   /// commit -> response observed OUTSIDE the fence. The request goes out only
   /// through [OwnershipEgress]; the cloud wrapper is never the final sink.
   Future<http.StreamedResponse> _viaEgress(

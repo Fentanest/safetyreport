@@ -1,10 +1,10 @@
-// H vertical (D265/D268/D270/D271) on the actual Android-channel host (real CampaignControl plugin): the product
+// H vertical on the actual Android-channel host (real CampaignControl plugin): the product
 // order (first status; on BootstrapRequired [approveHeldLegacyStore]; ordinary bootstrap whose store step runs
 // [adoptUnrecordedStore]; first bind through [ActivationFirstBind]) over a real pre-4.9 community store
-// opened by CommunityStore.open, OWNER's actual intake reader and recorder, F6's main-process outcome and the
+// opened by CommunityStore.open, OWNER's actual intake reader and recorder, the main-process outcome and the
 // native installation ID read through the attestation channel.
-// Accepted (D268): an empty control file (D228), a v2.7.5 never-bound row (D244) and that row with the v2.7.5
-// incarnation (D246, D kept). Refused: a shared trace, an unresolved or transferred F6 intake. Regressions: a new
+// Accepted: an empty control file, a v2.7.5 never-bound row and that row with the v2.7.5
+// incarnation. Refused: a shared trace, an unresolved or transferred intake. Regressions: a new
 // install and an already-bound ledger adopt nothing.
 import 'dart:convert';
 import 'dart:io';
@@ -172,7 +172,7 @@ void main() {
       'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
     );
     await personal.close();
-    // The native installation port (attestation plugin, D270): Present at the adoption boundary.
+    // The native installation port: Present at the adoption boundary.
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           attestation,
@@ -234,7 +234,7 @@ void main() {
 
   /// A pre-4.9 community.db as the intake reader sees it in the product: CommunityStore.open first migrates a
   /// v2.7.5 file to the current schema, so the store is created by CommunityStore.open and then stripped of the
-  /// creation artifacts a pre-4.9 DB never had (OWNER record, SQL creation receipt, db_incarnation). D246 adds
+  /// creation artifacts a pre-4.9 DB never had (OWNER record, SQL creation receipt, db_incarnation). Genesis adds
   /// back the incarnation the v2.7.5 bootstrap wrote. Reopening an existing file runs no genesis.
   Future<CommunityStore> legacyStore({String? incarnation}) async {
     await CommunityStore.open(path: path, scopeRoot: scope);

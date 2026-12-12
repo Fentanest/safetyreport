@@ -1,4 +1,4 @@
-// Review F6 P3-1: a CREATION-SCOPE §4 refusal keeps its typed reason as the bootstrap failure code (diagnostics and
+// A CREATION-SCOPE §4 refusal keeps its typed reason as the bootstrap failure code (diagnostics and
 // result share bootstrapFailureCode); no second "creation_" prefix.
 import 'dart:convert';
 
@@ -7,7 +7,7 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 
-// The port/reader vocabulary (D253 alignment): ActivationFirstBind, FileCreationIdentityReader,
+// The port/reader vocabulary: ActivationFirstBind, FileCreationIdentityReader,
 // FileCreationActivationPort and activateThenFirstBind refuse with exactly these.
 const creationRefusalReasons = [
   'creation_absent',
@@ -30,7 +30,7 @@ const creationRefusalReasons = [
   'sql_activation_unconfirmed',
   'native_already_bound',
   'native_bound_other_db',
-  // CREATION-SCOPE §5 legacy adoption gateway (D265).
+  // CREATION-SCOPE §5 legacy adoption gateway.
   'legacy_transferred',
   'legacy_transfer_unresolved',
   'legacy_quarantine_in_progress',

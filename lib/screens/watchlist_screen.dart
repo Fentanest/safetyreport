@@ -150,7 +150,7 @@ class _WatchlistPanelState extends State<WatchlistPanel> {
       );
       if (confirmed != true || epoch != provider.datasetEpoch) return;
       await provider.removeFromWatchlist(rnums);
-      // 감시 목록이 바뀌었다 — 이 목록을 보여 주는 화면들이 다시 읽는다(SQ-P02, 통계 탭 신호가 아님).
+      // 감시 목록이 바뀌었다 — 이 목록을 보여 주는 화면들이 다시 읽는다(통계 탭 신호가 아님).
       provider.markDataChanged();
       if (mounted) setState(() => _items.clear());
       if (mounted) {
@@ -212,7 +212,7 @@ class _WatchlistPanelState extends State<WatchlistPanel> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              // 공용 빈/오류 상태(SQ-U21).
+              // 공용 빈/오류 상태.
               : _error != null
               ? SrEmptyState.error(
                   title: '감시 목록을 불러오지 못했습니다',

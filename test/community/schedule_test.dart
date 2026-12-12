@@ -1,4 +1,4 @@
-// schedule catchUp·게이트 캐시 테스트 (순수 벡터는 contract_vectors_test).
+// Schedule catchUp·게이트 캐시 테스트 (순수 벡터는 contract_vectors_test).
 import 'dart:io';
 import 'dart:math';
 

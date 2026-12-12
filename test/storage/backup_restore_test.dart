@@ -1,4 +1,4 @@
-// 앱 백업 복원(replaceFromBackup) — 교체 방식과 거부 조건 (저장 계층 재설계 R1d, M-11).
+// 앱 백업 복원(replaceFromBackup) — 교체 방식과 거부 조건.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -209,8 +209,7 @@ void main() {
     },
   );
 
-  // SOL-05: 가져오기·복원 직전 사본과 되돌리기. D178 전에는 서버 DB 가져오기로
-  // 단언했다(server_import_test). 같은 요구를 남은 진입인 앱 백업 복원으로 값 단언한다.
+  // 가져오기·복원 직전 사본과 되돌리기. 같은 요구를 앱 백업 복원 진입으로 값 단언한다.
   Future<String> ownedBackup(String id) async {
     await stampOwner(await LocalDbService.db);
     return makeBackup(id);

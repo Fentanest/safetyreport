@@ -98,7 +98,7 @@ void main() {
     }
   }
 
-  /// 별도 프로세스의 flock 시도 (검수자 재현 방식). 잠금이 잡혀 있으면 BLOCKED.
+  /// 별도 프로세스의 flock 시도. 잠금이 잡혀 있으면 BLOCKED.
   Future<String> tryExternalLock(String path) async {
     const script = 'import fcntl,sys\n'
         'f=open(sys.argv[1],"a")\n'
@@ -284,7 +284,7 @@ void main() {
   });
 
   test('guard는 별도 프로세스의 잠금을 막는다', () async {
-    // P1-1 fail-first: acquire 뒤에도 별도 프로세스가 record 잠금을 잡을 수
+    // Acquire 뒤에도 별도 프로세스가 record 잠금을 잡을 수
     // 있으면 exclusion이 없다. 오늘은 ACQUIRED(푼 것과 같음)로 실패한다.
     final path = await freshTarget('lockheld');
     await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
@@ -304,7 +304,7 @@ void main() {
   });
 
   test('잠금 파일이 사라지면 다음 작업에서 typed 실패한다', () async {
-    // P3: acquire 뒤 lock 파일을 지우면(다른 프로세스가 새 잠금을 조용히
+    // Acquire 뒤 lock 파일을 지우면(다른 프로세스가 새 잠금을 조용히
     // 잡을 수 있는 상태) 다음 observe가 creation_lock_changed로 거절한다.
     final path = await freshTarget('lockgone');
     await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);

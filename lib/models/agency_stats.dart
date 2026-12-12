@@ -43,12 +43,12 @@ class AgencyStatRow {
   final int? unclassified;
   final double? unclassifiedPct;
 
-  /// 배정된 처리중 신고 수(S-10). 구서버 응답에는 없어서 null — 이때는 처리중이 unconfirmed 에 섞여 있다.
+  /// 배정된 처리중 신고 수. 구서버 응답에는 없어서 null — 이때는 처리중이 unconfirmed 에 섞여 있다.
   final int? inProgress;
   final double? inProgressPct;
   final int totalFineAmount;
 
-  /// 과태료 처분인데 금액을 읽지 못한 건수(S-05). 구서버 응답에는 없어서 0.
+  /// 과태료 처분인데 금액을 읽지 못한 건수. 구서버 응답에는 없어서 0.
   final int fineAmountUnknown;
 
   final int? estimatedFineAmount;

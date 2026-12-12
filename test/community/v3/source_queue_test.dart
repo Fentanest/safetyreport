@@ -508,7 +508,7 @@ void main() {
   );
   test('P2-B(2) ABA reverts to the final content and sends it', () async {
     await rows(1);
-    // capture A → drain B(stale) → capture B → drain A(stale) → capture A →
+    // Capture A → drain B(stale) → capture B → drain A(stale) → capture A →
     // drain A(전송). collect 한 번에 pass가 이어진다.
     final sizes = [20, 21, 21, 20, 20, 20];
     var calls = 0;

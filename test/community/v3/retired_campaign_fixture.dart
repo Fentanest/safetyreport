@@ -1,4 +1,4 @@
-// D185/D206/D211: old product execution is retired. These are DATA fixtures,
+// Old product execution is retired. These are DATA fixtures,
 // constructed through production wire signing; no retired worker is called to
 // create historical rows. Normal upload, original bytes and zero-consumption
 // behavior are the retained requirements.

@@ -162,7 +162,7 @@ class UploadRunResult {
     this.nextAttemptAt,
     this.retrySharingGate = false,
     this.madeV3Progress = false,
-    // P2-B: runId가 gate 확정 뒤 scope에서 계산된 keyed id인지. 아니면
+    // RunId가 gate 확정 뒤 scope에서 계산된 keyed id인지. 아니면
     // (로그아웃·dataset 없음·resolver 실패) 임의 UUID이며 envelope join에
     // 쓸 수 없다. errorCode를 바꾸지 않고 이 사실만 표시한다.
     this.runIdKeyed = true,
@@ -194,7 +194,7 @@ class UploadRunResult {
   );
 }
 
-/// 지도 탭 패널용 상태(현재 context 계정 것만, UC-1 §1-7). 원문·토큰 없음. 시각은 UTC ISO.
+/// 지도 탭 패널용 상태(현재 context 계정 것만, UC-1). 원문·토큰 없음. 시각은 UTC ISO.
 class UploadStatus {
   const UploadStatus({
     required this.pending,
@@ -322,7 +322,7 @@ class _Sent {
 /// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
 ///
 /// [exclude]: sticky v3에 봉인된 scope. 봉인된 outbox는 legacy가
-/// 건드리지 않는다(P2-A) — journal·outbox 양쪽 UPDATE에서 제외한다.
+/// 건드리지 않는다 — journal·outbox 양쪽 UPDATE에서 제외한다.
 /// NULL fingerprint/dataset 행은 귀속을 알 수 없어 제외하지 않는다.
 Future<int> blockSupersededCorrections(
     {CommunityStore? store, SealedScopes exclude = const SealedScopes()}) async {
@@ -362,7 +362,7 @@ Future<int> blockSupersededCorrections(
   });
 }
 
-/// One `upload` admission ticket for a single uploader run (issue 100).
+/// One `upload` admission ticket for a single uploader run.
 /// The early lease acquire and the idempotent re-acquire inside `_runUpload`
 /// share this object, so `released` is recorded exactly once even though the
 /// lease may be released from more than one unwind path. All values are closed
@@ -416,13 +416,13 @@ class CommunityUploader {
   v3RuntimeUploadForTest;
 
   /// Test seam: replaces the network fetch (decision logic stays real).
-  /// The P1-3 regression test drives [3] → fail/[1]/[] through the real
+  /// The regression test drives [3] → fail/[1]/[] through the real
   /// uploader path with this stub. Never bypasses the decision itself.
   @visibleForTesting
   static Future<Map<String, Object?>?> Function(Map<String, Object?>)?
       fetchV3AdvertisementForTest;
 
-  /// Scheduling-side activation check (P3-3): local record only, no fetch.
+  /// Scheduling-side activation check: local record only, no fetch.
   /// nextDueAt must not hit the network on every wake-up calculation.
   Future<bool> _isV3ActiveLocal(Map<String, Object?> context) async {
     if (stagingBranchForTest != null) return stagingBranchForTest!;
@@ -432,11 +432,11 @@ class CommunityUploader {
   }
 
   /// Scope key for the sticky v3 decision: (owner, dataset).
-  /// Deliberately WITHOUT local_dataset_id (P2-B option (a)): a dataset
+  /// Deliberately WITHOUT local_dataset_id (option (a)): a dataset
   /// rotation (restore, server DB fetch, mode switch) creates a new local id
   /// but the same dataset stays v3-active, so the first run after rotation
   /// cannot silently fall back to legacy and touch the stocked outbox.
-  /// (D23 named (owner, dataset, local); the local part is dropped here so a
+  /// (named (owner, dataset, local); the local part is dropped here so a
   /// rotation keeps the seal. See status for the recorded deviation.)
   /// Null when owner/dataset are unknown — then no record is read or written.
   Future<String?> _v3ActivationKey(Map<String, Object?> context) async {
@@ -458,7 +458,7 @@ class CommunityUploader {
     }
   }
 
-  /// P2-A: activation 값에 봉인 당시의 계정 지문을 함께 적는다. 행 귀속
+  /// Activation 값에 봉인 당시의 계정 지문을 함께 적는다. 행 귀속
   /// (fingerprint, dataset) 판정의 근거다. 지문 없는 옛값은 dataset 단위
   /// 봉인(legacy)으로 읽는다.
   Future<void> _markV3Active(
@@ -478,8 +478,8 @@ class CommunityUploader {
     } catch (_) {}
   }
 
-  /// A1-2 v3 lane routing with sticky activation (D23) and staging default
-  /// (D24). Never falls back to legacy silently:
+  /// A1-2 v3 lane routing with sticky activation and staging default
+  /// . Never falls back to legacy silently:
   /// - staging builds always use v3 (no fetch, no advertisement gate).
   /// - live `[3]` activates the scope and uses v3.
   /// - an active scope stays v3: genuine non-`[3]` lists run the v3 lane
@@ -491,7 +491,7 @@ class CommunityUploader {
     if (stagingBranchForTest != null) {
       return stagingBranchForTest! ? V3Activation.v3 : V3Activation.v2;
     }
-    // D24: staging builds always use v3 (no fetch, no advertisement gate).
+    // Staging builds always use v3 (no fetch, no advertisement gate).
     if (isStagingBuild) return V3Activation.v3;
     Map<String, Object?>? live;
     try {
@@ -507,7 +507,7 @@ class CommunityUploader {
         : null;
     // M1b: 형식 오류(비-int 원소 포함)는 capability가 아니라 malformed로 취급한다.
     // 활성 scope가 문자열 '3' 같은 오형식을 확정 중단으로 오인해 v3 lane에
-    // 들어가면 안 되고, capability_unavailable 재시도여야 한다(D23).
+    // 들어가면 안 되고, capability_unavailable 재시도여야 한다.
     final isIntContracts =
         contracts is List && contracts.every((e) => e is int);
     if (isIntContracts && contracts.contains(3)) {
@@ -965,13 +965,13 @@ class CommunityUploader {
 
   Future<UploadRunResult> _runOwned(String trigger, UploadSlice? slice) async {
     final step = RuntimeDiagnostics.uploadStep;
-    // D26수정: work_log run_id는 실행마다 고유 id다. keyed 재사용은 native
+    // Work_log run_id는 실행마다 고유 id다. keyed 재사용은 native
     // recover가 과거 terminal로 active를 지워 interrupted를 소실시키므로 N1에서
-    // 쓰지 않는다(native 변경 없음). W3 join은 work_log에 대해 unknown을
+    // 쓰지 않는다(native 변경 없음). join은 work_log에 대해 unknown을
     // 받아들이고, uploader run 기록·envelope의 keyed id로 join한다.
     // Mutual exclusion은 실행별 고유 `leaseOwner`를 work_log 행보다 먼저
     // 획득해 보장한다. busy 실행은 work_log 행 없이 끝난다.
-    // P2-B: keyed run id는 gate·context 확정 뒤 _runUpload 안에서 한 번만
+    // Keyed run id는 gate·context 확정 뒤 _runUpload 안에서 한 번만
     // 계산한다. 여기서 미리 만들면 gate 갱신 전 snapshot이 envelope에
     // 고정된다. busy 경로용 임시 id만 둔다.
     var runId = newUuidV4(_random);
@@ -989,7 +989,7 @@ class CommunityUploader {
         () async {
           // Read the previous `upload` row inside the same transaction that
           // acquires it: a dead/expired takeover is observed atomically with
-          // the acquisition and adds no extra write transaction (issue 100).
+          // the acquisition and adds no extra write transaction.
           AdmissionTicketReason? takeover;
           final ok = await earlyStore.transaction((tx) async {
             final prev = await earlyStore.leaseRow('upload', tx);
@@ -1225,11 +1225,11 @@ class CommunityUploader {
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
-    // P2-A: 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
+    // 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
     final sealed = await readSealedScopes(store.db);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
-    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
     // 있으면 다음 기상 계산에서도 뺀다(과거 next_retry_at 으로 허위 즉시 기상 금지).
     final currentLocal = await store.localDatasetId();
     final retiredInner = <Object?>[];
@@ -1375,7 +1375,6 @@ class CommunityUploader {
         controlState = 'probing';
       }
     }
-    // TODO: Load reshare candidates only when an explicit reshare UI returns.
     // Keep the internal API; ordinary status polling must not scan its history.
     String? lastRequest;
     if (last.isNotEmpty) {
@@ -1466,7 +1465,7 @@ class CommunityUploader {
       }
     }
     if (ctx != null) {
-      // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
+      // v3 lane 진단: 소진된 원문 수를 읽히는 곳으로 올린다.
       // queue 표가 없거나(구 설치·정식 경로) scope이 다르면 0이다.
       try {
         final localId = await localDatasetId();
@@ -1630,7 +1629,7 @@ ORDER BY rl.source_report_id
     };
     final requestIds = <String>[];
     final state = _RunState();
-    // P2-B: gate·context 확정 뒤 resolve를 시도하기 전까지는 null이다.
+    // Gate·context 확정 뒤 resolve를 시도하기 전까지는 null이다.
     // resolve를 시도했는데 keyed가 아니면 결과 코드에 표시한다.
     bool? resolvedKeyed;
     var preflight = true;
@@ -1675,17 +1674,17 @@ ORDER BY rl.source_report_id
         runIdKeyed: false,
       );
     }
-    // 삭제 뒤 로컬 차단이 끝나기 전에는 아무것도 보내지 않는다(Sol H-03, PC 와 같음).
+    // 삭제 뒤 로컬 차단이 끝나기 전에는 아무것도 보내지 않는다(PC 와 같음).
     if (await deletionCleanupPending(store: store)) {
       state.errorCode = 'deletion_cleanup_pending';
       return finish('blocked_gate');
     }
-    // 필수 버전 잠금(CLIENT-RULES 6절): 업데이트 전에는 보내지 않는다(행은 그대로 남는다).
+    // 필수 버전 잠금: 업데이트 전에는 보내지 않는다(행은 그대로 남는다).
     if ((await UpdateRequirement.load()).locked) {
       state.errorCode = 'update_required';
       return finish('blocked_gate');
     }
-    // 업로드 일시 중지(5절): 중지 동안 업로드 시도 0회. 재개 확인은 status(주기·재개 시각 1회)가 한다.
+    // 업로드 일시 중지: 중지 동안 업로드 시도 0회. 재개 확인은 status(주기·재개 시각 1회)가 한다.
     final pause = await UploadPause.read(store);
     if (pause != null) {
       final now = _now();
@@ -1748,11 +1747,11 @@ ORDER BY rl.source_report_id
       state.errorCode = 'writer_epoch_missing'; // 지어낸 epoch 로 보내지 않는다
       return finish('blocked_gate');
     }
-    // P2-B: keyed id는 gate·context·owner 검증이 끝난 이 scope에서 한 번만
+    // Keyed id는 gate·context·owner 검증이 끝난 이 scope에서 한 번만
     // 계산한다. gate 전 snapshot과 gate 후 snapshot을 혼용하지 않으며,
     // 이 runId를 uploader 결과·envelope가 공유한다. dataset·owner가 없어
     // keyed를 만들 수 없으면 임의 UUID를 쓰되 결과 코드에 표시한다.
-    // 누적 P2-A: id와 함께 전체 scope snapshot을 고정한다. 광고 조회 await
+    // 누적: id와 함께 전체 scope snapshot을 고정한다. 광고 조회 await
     // 동안 local이 회전해도 고정 id와 새로 읽은 scope를 섞지 않고, 진입·전송
     // fence에서 대조해 중단한다.
     var keyed = false;
@@ -1788,7 +1787,7 @@ ORDER BY rl.source_report_id
       state.nextAttemptAt = waitUntil == null ? null : isoUtc(waitUntil);
       return finish('cooldown');
     }
-    // P1-A: lease owner is the unique per-execution id passed in, not the
+    // Lease owner is the unique per-execution id passed in, not the
     // keyed run id. Same-owner re-acquire always succeeds; a different live
     // owner means another execution is running.
     final owner = leaseOwner;
@@ -1805,7 +1804,7 @@ ORDER BY rl.source_report_id
       activation = await _resolveV3Activation(ctx);
     } on V3Failure catch (e) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: e);
-      // Sticky-active but unusable advertisement (D23): retry, never legacy.
+      // Sticky-active but unusable advertisement: retry, never legacy.
       state.errorCode = e.code;
       if (e.code == 'writer_superseded') {
         await UserActionNotifier.setWriterSuperseded(true);
@@ -1834,7 +1833,7 @@ ORDER BY rl.source_report_id
       return finish('cooldown');
     }
     if (activation == V3Activation.v3) {
-      // 누적 P2-A 진입 fence: 광고 조회 await 동안 local이 회전했으면 고정
+      // 누적 진입 fence: 광고 조회 await 동안 local이 회전했으면 고정
       // id(L1)와 새 scope(L2)를 섞지 않고 이 실행을 중단한다. 다음 실행이
       // 새 scope의 id로 다시 시작한다. runtime 진입·전송 fence가 2차로
       // 같은 snapshot을 대조한다.
@@ -2092,7 +2091,7 @@ ORDER BY rl.source_report_id
       clientVersion: clientVersion,
     );
     try {
-      // P2-A: 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
+      // 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
       // 선택에서 제외한다. 새 dataset은 미활성으로 시작해도 봉인 행은 그대로다.
       final sealed = await readSealedScopes(store.db);
 
@@ -2156,7 +2155,7 @@ ORDER BY rl.source_report_id
     List<String> requestIds,
     _RunState state,
     Future<UploadRunResult> Function(String) finish,
-    // P2-A: 봉인 scope의 legacy outbox 제외 집합(호출자가 lease 안에서 확정).
+    // 봉인 scope의 legacy outbox 제외 집합(호출자가 lease 안에서 확정).
     SealedScopes sealed,
     _UploadLeaseTicket? leaseTicket,
   ) async {
@@ -2507,12 +2506,12 @@ ORDER BY rl.source_report_id
       }
     }
     if (envelope['protocol'] == 2) {
-      // D90: v2 raw upload (authenticated, not device-signed) carries the own
+      // V2 raw upload (authenticated, not device-signed) carries the own
       // account_upload.revision of the snapshot the status step just applied.
       // The envelope is rebuilt on every send, so a stale value never replays.
       final acr = ownership == null ? '0' : await ownership.signingRevision();
       if (acr == null) {
-        // D90: nothing is built or sent without an applied complete snapshot.
+        // Nothing is built or sent without an applied complete snapshot.
         return (
           const _Sent(notSent: true),
           policy.errorOf(
@@ -2785,7 +2784,7 @@ ORDER BY rl.source_report_id
     run.suspects.clear();
   }
 
-  // ── 영속 전송 제어(UC-1 §1-4) ─────────────────────────────────────────────
+  // ── 영속 전송 제어(UC-1) ─────────────────────────────────────────────
 
   Map<String, String> _scopes(Map<String, Object?> ctx) {
     final ns = projectNamespace(supabaseUrl);
@@ -2902,7 +2901,7 @@ ORDER BY rl.source_report_id
   // ── enqueue ────────────────────────────────────────────────────────────────
 
   /// manual/midnight/recovery: 현재 context 의 미ACK journal → outbox.
-  /// P2-A: [sealed] dataset의 봉인 행은 legacy 정리·복구에서 제외한다.
+  /// [sealed] dataset의 봉인 행은 legacy 정리·복구에서 제외한다.
   Future<void> _enqueueUnacked(CommunityStore store, String trigger,
       [SealedScopes sealed = const SealedScopes()]) async {
     final context = await store.activeContext();
@@ -2945,7 +2944,7 @@ ORDER BY rl.source_report_id
         '$sealedOutbox',
         sealedOutboxArgs,
       );
-      // 이슈 178: 회전으로 물러난 local 의 옛 사본이 지금 local 의 같은 신고로
+      // 회전으로 물러난 local 의 옛 사본이 지금 local 의 같은 신고로
       // 대체됐으면 복구에서 다시 등록하지 않고, 이미 남은 대기 행도 정리한다.
       // journal 증적은 지우지 않는다(원인 수리 — 덮지 않고 사본만 뺀다).
       final currentLocal = await store.localDatasetId(tx);
@@ -2978,7 +2977,7 @@ ORDER BY rl.source_report_id
           'enqueued_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
-      // 이미 대기 중인 대체된 옛 사본의 outbox 행을 정리한다(P2-A 봉인 제외).
+      // 이미 대기 중인 대체된 옛 사본의 outbox 행을 정리한다(봉인 제외).
       // 현재 활성 context(귀속·dataset·writer epoch)의 행만 지운다. 다른 계정·
       // 연결·dataset·epoch 의 행은 아래 context_mismatch 표시가 보존해야 하므로
       // 여기서 먼저 지우면 안 된다.
@@ -3009,7 +3008,7 @@ ORDER BY rl.source_report_id
         );
       }
       // 현재 context 와 다른 귀속의 대기 행은 보존·표시한다.
-      // 단, sticky v3 봉인 scope의 행은 legacy가 건드리지 않는다(P2-A).
+      // 단, sticky v3 봉인 scope의 행은 legacy가 건드리지 않는다.
       // (불일치 OR 묶음을 괄호로 묶는다 — AND인 봉인 조건이 마지막 항에만
       // 걸리면 앞의 OR 항이 봉인을 뚫는다.)
       await tx.rawUpdate(
@@ -3047,7 +3046,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
   }
 
   /// 신고마다 보낼 수 있는 가장 앞 revision 하나(그 행이 due 일 때만). 앞 revision 이 대기 중이면 그 신고는 건너뛴다.
-  /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택에서 제외한다.
+  /// [sealed] dataset의 봉인 행은 legacy 선택에서 제외한다.
   Future<List<_Row>> _frontRows(
     CommunityStore store,
     Map<String, Object?> ctx,
@@ -3067,7 +3066,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final sealedInner = <Object?>[];
     final sealedOuterSql = sealedJournalExclusion(sealed, sealedOuter, 'j');
     final sealedInnerSql = sealedJournalExclusion(sealed, sealedInner, 'j2');
-    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
     // 있으면 후보 선택(안쪽 MIN·바깥 조인) 모두에서 뺀다. 안쪽만 빼면 같은
     // revision 인 옛 행이 바깥 조인으로 다시 붙고, 바깥만 빼면 안쪽 MIN 이 옛
     // revision 을 골라 지금 local 의 더 새 행을 가린다 — 둘 다 적용한다.
@@ -3107,7 +3106,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     ].take(limit).toList();
   }
 
-  /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택 수에서 제외한다.
+  /// [sealed] dataset의 봉인 행은 legacy 선택 수에서 제외한다.
   Future<int> _sendableCount(
     CommunityStore store,
     Map<String, Object?> ctx, [
@@ -3115,7 +3114,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
   ]) async {
     final sealedArgs = <Object?>[];
     final sealedSql = sealedJournalExclusion(sealed, sealedArgs, 'j');
-    // 이슈 178: 대체된 물러난 local 행은 전송 가능 수에서도 뺀다.
+    // 대체된 물러난 local 행은 전송 가능 수에서도 뺀다.
     final currentLocal = await store.localDatasetId();
     final retiredArgs = <Object?>[];
     final retiredSql =
@@ -3322,7 +3321,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     }
   });
 
-  /// 실제 HTTP 요청 직전: 이 요청의 이벤트만 attempt_count+1(UC-1 §1-3).
+  /// 실제 HTTP 요청 직전: 이 요청의 이벤트만 attempt_count+1(UC-1).
   static const _scopeFields = [
     'connection_id',
     'dataset_key',

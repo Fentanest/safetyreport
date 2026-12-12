@@ -1,4 +1,4 @@
-// N3-QUEUESKIP: synthetic API responses with real SQLite, capture, queue and ACK paths.
+// QUEUESKIP: synthetic API responses with real SQLite, capture, queue and ACK paths.
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';

@@ -1,4 +1,4 @@
-// DB 최적화 Opus 판정 7건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
+// DB 최적화 결함 7건 재현 시험 — 실제 경로, 실DB, skip·완화 없음.
 //
 // 서버 tests/test_db_optimize_review7.py 와 대응한다. 각 시험은 수정 전 코드에서
 // 실패한다(확인 순서: lib/ 만 stash → 이 파일 실행 → 실패 → 복원).
@@ -411,7 +411,7 @@ void main() {
     DbOptimize.captureForTest = fakeCapture(seen, events);
     final result = await runAll(fetchFn: fetch);
     expect(result.finished, isTrue);
-    // envelope 3회 재시도 뒤 같은 회차에서 다시 시도했으므로 3회 초과 호출이다.
+    // Envelope 3회 재시도 뒤 같은 회차에서 다시 시도했으므로 3회 초과 호출이다.
     expect(calls[target]!, greaterThan(3));
     expect(
       (result.stats['skipped'] as Map).containsKey('fetch_failed'),
@@ -538,7 +538,7 @@ void main() {
         serverCheck: () async => SharingServerDecision.allowed,
       );
       for (final id in ids) {
-        // Reparse is not a new government observation (D212). Its source is
+        // Reparse is not a new government observation. Its source is
         // an actual earlier same-grant capture, not retrospectively labelled raw.
         final envelope = envelopeFor(id);
         final draft = await LocalCaptureDraft.beforeFetch(
@@ -760,7 +760,7 @@ void main() {
     // 크롤 보류 해제: 미뤄 둔 수동 동기화를 실행한다.
     expect(starts, 1);
     expect(await DbOptimize.peekManualSync(), isNull);
-    // error 는 활성 작업이 아니다.
+    // Error 는 활성 작업이 아니다.
     final local = MaintenanceService.localJobs();
     final optimize = local.singleWhere((j) => j.key == 'db_optimize');
     expect(optimize.state, 'error');
@@ -831,7 +831,7 @@ void main() {
 
   testWidgets('8b. 시작 화면이 실제 시작 경로에서 업그레이드 표시를 보인다', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    // init 을 부르지 않은 provider → 실제 시작 경로의 시작 화면.
+    // Init 을 부르지 않은 provider → 실제 시작 경로의 시작 화면.
     final provider = ReportProvider();
     final gate = StubGate();
     await tester.pumpWidget(

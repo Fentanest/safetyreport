@@ -284,7 +284,7 @@ void main() {
   });
 
   test('the old DB is emptied in place: a connection opened before sees the new DB, the file stays whole', () async {
-    // 열린 DB 의 WAL 삭제·파일 이름 교체를 하지 않는다(Sol 재검증 3). 먼저 열어 둔 연결이 옛 파일을 계속 보거나 손상된 파일을 보지 않는다.
+    // 열린 DB 의 WAL 삭제·파일 이름 교체를 하지 않는다. 먼저 열어 둔 연결이 옛 파일을 계속 보거나 손상된 파일을 보지 않는다.
     await _makeOldDb(10);
     final path = await LocalDbService.getDbPath();
     final early = await openDatabase(path, singleInstance: false);

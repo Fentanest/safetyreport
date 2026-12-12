@@ -21,7 +21,7 @@ import '../diagnostics/runtime_diagnostics.dart';
 /// [denied]와 [unknown]은 다르다. [denied]는 "서버가 비활성이라고 답함"이고,
 /// [unknown]은 "서버 판정 불가(장애·예외·시간 초과·세션 없음)"다. 모름을 비활성으로
 /// 추정하지 않는다: 정리·제거·안내는 [denied]에서만 하고, [unknown]에서는
-/// 다음 확인에 맡긴다(D225). 전송 허가([SharingStatus.isSharingActive])는
+/// 다음 확인에 맡긴다. 전송 허가([SharingStatus.isSharingActive])는
 /// 모름이면 닫힌다 — "지금 서버로 보내도 되는가"의 거절 문이다.
 enum SharingServerDecision { allowed, denied, unknown }
 
@@ -311,11 +311,11 @@ typedef SharingGateCheck =
 /// "이 폰이 공유를 선택했고 서버가 허용한 상태인가"의 단일 판정.
 ///
 /// 로컬에는 "연동을 선택했는가 / 전에 유효 동의가 있었는가"만 둔다. 이 표시로
-/// 업로드 권한을 대신하지 않는다(설계 §4의 동의 상태 원천: 서버가 정본).
+/// 업로드 권한을 대신하지 않는다(설계 의 동의 상태 원천: 서버가 정본).
 /// 미선택이면 206 요청·공유 worker 예약·native 제어 bootstrap을 시작하지
 /// 않는다 — 이 서비스의 [mayQueryServer]/[check]가 그 판단의 유일한 입구다.
 ///
-/// 세 값의 뜻(D225): `allowed` = 서버가 허용을 확인함. `denied` = 서버가
+/// 세 값의 뜻: `allowed` = 서버가 허용을 확인함. `denied` = 서버가
 /// 비활성을 확인함(정리·제거·안내는 여기서만). `unknown` = 묻지 않았거나
 /// 확인할 수 없음(다음 확인에 맡김, 비활성으로 추정하지 않음).
 /// [isSharingActive]는 전송 허가 전용 bool이다 — 모름이면 닫힌다.
@@ -324,7 +324,7 @@ typedef SharingGateCheck =
 /// 기존 동의 사용자(업데이트만으로 재동의 없음)는 [priorConsentEvidence]로
 /// 이미 있던 동의 증거(예: ConsentHistory)를 읽는다. 값을 전부 ok로 바꾸는
 /// migration은 하지 않는다.
-/// 수집 판정에 필요한 로컬 읽기만 가진 좁은 형(D235).
+/// 수집 판정에 필요한 로컬 읽기만 가진 좁은 형.
 ///
 /// 공식 상세를 받기 전에 "이 관측을 어느 원 grant로 남길까"를 정하는 데만 쓴다:
 /// 서버를 물어도 되는가(로컬 선택 기록), 폰에 기록된 최종 동의 근거, 저장 트랜잭션
@@ -344,7 +344,7 @@ abstract interface class LocalCaptureJudge {
   });
 }
 
-/// 수집 실행이 공유 판정 없이 개인만 저장하는 이유(닫힌 형, D235·검수 P2-2).
+/// 수집 실행이 공유 판정 없이 개인만 저장하는 이유(닫힌 형).
 /// 진단·작업 기록에는 [code]만 남긴다.
 enum PersonalOnlyReason {
   /// 공용 저장소(community.db)를 열지 못해 이 isolate에서 판정 원천을 만들 수 없다.

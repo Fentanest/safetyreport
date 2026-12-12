@@ -68,10 +68,10 @@ const v3CloudProject = int.fromEnvironment(
 /// Executor-aware queue fence for [V3SourceQueue] transactions.
 ///
 /// Everything inside the transaction reads through the supplied executor —
-/// touching `store.db` directly here deadlocks sqflite (P1-1). The upload
+/// touching `store.db` directly here deadlocks sqflite. The upload
 /// lease heartbeat stays outside (the `ownsLease` closure in `upload()` runs
 /// with no transaction active); inside we re-check scope and lease ownership
-/// with read-only queries (P3-C).
+/// with read-only queries.
 final _normalSendBudget = SpacedSendBudget(communityUploadRequestInterval);
 
 Future<bool> Function(DatabaseExecutor) v3QueueFence({
@@ -107,7 +107,7 @@ Future<bool> Function(DatabaseExecutor) v3QueueFence({
 /// Capture (when there is room) and drain the durable outbox: reload each
 /// ready snapshot at send time and compare the identity. A stale ready row
 /// (changed content) is superseded at once — superseded rows are ignored by
-/// capture dedup, so ABA and reverts re-enter on the next pass (P2-B).
+/// capture dedup, so ABA and reverts re-enter on the next pass.
 /// A send-time reload failure is deferred with backoff, never superseded;
 /// after [v3MaxDeferRetries] the row is closed as `unavailable_exhausted`.
 /// Upload failures never grow the queue: capture is skipped while `limit`
@@ -117,7 +117,7 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
   required V3SourceQueue queue,
   int limit = 20,
   DateTime Function()? now,
-  // Source keys (D88 own exclusions) that must never be sent. Applied BEFORE
+  // Source keys (own exclusions) that must never be sent. Applied BEFORE
   // the raw snapshot is loaded or any event exists, not by server refusal.
   Set<String> excludedSourceKeys = const {},
   bool discoverStored = true,
@@ -212,8 +212,8 @@ Future<V3OutboxDrain> collectV3OutboxInputs({
       final snapshot = loaded.snapshot;
       if (loaded.state != RawSnapshotState.ready || snapshot == null) {
         // Send-time failure: back off and retry, never supersede — the
-        // content may come back (P2-B). Missing gets only a few retries
-        // (P3-1); capture finalizes promptly when it observes deletion.
+        // content may come back. Missing gets only a few retries
+        // capture finalizes promptly when it observes deletion.
         await holdLinkedCompact?.call(
           id,
           itemId,
@@ -860,10 +860,10 @@ class V3AppRuntime {
     String trigger, {
     required Future<bool> Function() ownsLease,
     String? leaseOwner,
-    // P2-C: uploader가 lease 안에서 확정한 keyed run id. 있으면 envelope·
+    // Uploader가 lease 안에서 확정한 keyed run id. 있으면 envelope·
     // health bridge가 같은 값을 공유하고, 없으면 기존처럼 resolve한다.
     String? fixedRunId,
-    // 누적 P2-A: 고정 id와 함께 확정한 전체 scope snapshot. 진입·전송
+    // 누적: 고정 id와 함께 확정한 전체 scope snapshot. 진입·전송
     // fence에서 현재 상태와 대조하고, 다르면 고정 id와 새 scope를 섞지 않고
     // 중단한다(다음 실행이 새 scope로 다시 시작).
     UploadRunSnapshot? fixedRunScope,
@@ -1110,7 +1110,7 @@ class V3AppRuntime {
       context: context,
       leaseOwner: leaseOwner,
     );
-    // D124: the legacy scan opens a driver + a U-C.local unit + several writes. Do that only when a read-only look
+    // The legacy scan opens a driver + a U-C.local unit + several writes. Do that only when a read-only look
     // says there is something to evaluate: new outbox rows, an unfinished scan, a due waiting/deferred row — or
     // [force], set when THIS run stored/settled something that can change a legacy row's verdict. An idle run (the
     // common case once the legacy rows are dispositioned) therefore costs no unit at all.
@@ -1259,7 +1259,7 @@ class V3AppRuntime {
     var drain = await collect();
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
-    // P2-C: the caller (uploader) fixes this inside the upload lease and
+    // The caller (uploader) fixes this inside the upload lease and
     // shares it, so concurrent first runs cannot diverge.
     Future<String> runId() async =>
         fixedRunId ??
@@ -1348,9 +1348,9 @@ class V3AppRuntime {
     try {
       await acknowledge(result.settlements);
       slice?.deferredObservations = const [];
-      // second look only when this run settled something that can change a legacy row's verdict (D124)
+      // second look only when this run settled something that can change a legacy row's verdict
       await consumeLegacy(force: result.settlements.isNotEmpty);
-      // Diagnostic signal (§16) for rows that kept failing transiently:
+      // Diagnostic signal for rows that kept failing transiently:
       // observable in the v3 lane, retried daily, never stalling the queue.
       for (final row in drain.exhausted) {
         await state.write('unavailable_exhausted:${row.sourceId}', {

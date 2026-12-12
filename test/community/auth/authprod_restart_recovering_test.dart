@@ -367,7 +367,7 @@ void main() {
       expect(OwnershipBroker.engine.bootstrapCleanupPending, isTrue);
       await connectedAfterRetry();
       // The retry resolves against the already-accepted native execution:
-      // the unknown reply never proved anything, the same intent did.
+      // The unknown reply never proved anything, the same intent did.
       expect(control.noncesFor('bootstrapActualEnd'), hasLength(1));
       expect(
         control.callsFor('resolveRequest', 'bootstrapActualEnd').map(

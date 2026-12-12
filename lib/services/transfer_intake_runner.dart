@@ -1,4 +1,4 @@
-// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248) & issue 151: startup fence, V4 restart step,
+// CREATION-SCOPE §6 F6: startup fence, V4 restart step,
 // evidence observation, and completion of any historical in-progress quarantine.
 //
 // Runs before any shared consumer (community task registration, community store open, auth/product bootstrap).
@@ -40,7 +40,7 @@ import 'transfer_intake.dart';
 import 'transfer_owner_facts.dart';
 import 'unbound_legacy_restart_judge.dart';
 
-/// D274 (design v4.5 §2.3): what the user-confirmed restart step did at this start.
+/// What the user-confirmed restart step did at this start.
 sealed class SharingRestartStep {
   const SharingRestartStep();
 }
@@ -95,7 +95,7 @@ class TransferIntakeOutcome {
     this.restart = const RestartStepNone(),
   });
 
-  /// D274: the restart step of this start.
+  /// The restart step of this start.
   final SharingRestartStep restart;
 
   TransferIntakeOutcome _withRestart(SharingRestartStep step) =>
@@ -113,7 +113,7 @@ class TransferIntakeOutcome {
   final Object? failure;
 
   /// The evidence the decision was made from (null when it could not be read;
-  /// the decision is TransferUnresolved then). The D246 gateway input.
+  /// the decision is TransferUnresolved then). The adoption gateway input.
   final TransferEvidence? evidence;
 
   /// The recorded incarnation of every complete quarantine manifest
@@ -123,7 +123,7 @@ class TransferIntakeOutcome {
   /// community side stays open (legacy-adoption input only, not a T2/T3 fault).
   final List<Object?> manifestIncarnations;
 
-  /// The manifest read itself failed: D246 cannot compare, with this cause.
+  /// The manifest read itself failed: adoption cannot compare, with this cause.
   final Object? manifestFailure;
 
   /// False while a transfer quarantine could not finish: the community side stays closed this session.
@@ -312,7 +312,7 @@ class TransferIntakeRunner {
         failure: error,
       );
     }
-    // D274 §2.3: the user-confirmed restart runs inside the fence, BEFORE T2/T3 of this start.
+    // The user-confirmed restart runs inside the fence, BEFORE T2/T3 of this start.
     final restart = await _restartStep();
     if (restart case RestartStepFailed(:final failure)) {
       return TransferIntakeOutcome(
@@ -389,7 +389,7 @@ class TransferIntakeRunner {
         : TransferRead.absent;
   }
 
-  /// D274 §2.3 ①~⑥ (v4.3 F-1: claim BEFORE the re-judgment). Nothing moves unless the re-judgment applies.
+  /// §2.3 ①~⑥ (claim BEFORE the re-judgment). Nothing moves unless the re-judgment applies.
   /// A failure leaves the record `requested` (or the manifest open) for the next start; never swallowed.
   Future<SharingRestartStep> _restartStep() async {
     final read = await _restartRequests.read();
@@ -714,7 +714,7 @@ class TransferIntakeRunner {
     });
   }
 
-  /// R2 수리 1회차: the step did not finish again. The record stays `requested` (the next start retries) and
+  /// The step did not finish again. The record stays `requested` (the next start retries) and
   /// counts it, so the screen stops promising "reopen" from the second time on. A failed count write is not
   /// swallowed: the step reports no count (the screen then shows the "확인하지 못해" text).
   Future<RestartStepFailed> _failedAgain(
@@ -777,9 +777,9 @@ class TransferIntakeRunner {
       );
     }
     final decision = decideTransfer(evidence);
-    // D246 lineage input, read next to the decision (never re-read later):
+    // Lineage input, read next to the decision (never re-read later):
     // every complete manifest's recorded incarnation. A failed read is kept
-    // as a failure for the gateway (D246 rejects without it); it never
+    // as a failure for the gateway (rejects without it); it never
     // closes the community side and never becomes Absent.
     List<Object?> manifests = const [];
     Object? manifestFailure;
@@ -910,7 +910,7 @@ class TransferIntakeRunner {
       _transfer(TransferChannel.quarantineComplete, {'id': id});
 
   /// Secure raw values are kept INSIDE the Keystore-protected secure storage under this quarantine namespace
-  /// (review F6 P3-3: no secret is ever written as plaintext to disk). The prefix matches no catalog key, so the
+  /// (no secret is ever written as plaintext to disk). The prefix matches no catalog key, so the
   /// shared-key reset never removes these copies.
   static String secureQuarantineKey(String id, String key) =>
       'sr_transfer_quarantine_v1:$id:$key';
@@ -954,7 +954,7 @@ class TransferIntakeRunner {
     return {'formatVersion': 2, 'prefs': prefsValues, 'secure': secureKept};
   }
 
-  /// Removes ONLY the shared catalog keys; personal keys stay exactly as transferred (D245).
+  /// Removes ONLY the shared catalog keys; personal keys stay exactly as transferred.
   Future<void> _resetKeys(SharedPreferences prefs) async {
     for (final k in prefs.getKeys().toList()) {
       if (_matches(k, transferSharedPrefsKeys) && !await prefs.remove(k)) {

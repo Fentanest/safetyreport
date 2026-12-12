@@ -82,7 +82,7 @@ void main() {
     testWidgets('DB 대기에서 계정 확인 대기로 넘어간 때부터 30초를 센다', (tester) async {
       await tester.pumpWidget(const MaterialApp(home: StartupLoadingScreen()));
       await tester.pump(const Duration(seconds: 25));
-      // main 의 _buildHome 과 같이 같은 자리에서 위젯만 바뀐다(State 재사용).
+      // Main 의 _buildHome 과 같이 같은 자리에서 위젯만 바뀐다(State 재사용).
       await tester.pumpWidget(
         const MaterialApp(home: StartupLoadingScreen(accountCheck: true)),
       );

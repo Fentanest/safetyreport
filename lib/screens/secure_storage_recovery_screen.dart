@@ -71,7 +71,7 @@ class SecureStorageRecoveryScreen extends StatefulWidget {
   });
   final Future<void> Function()? exit;
 
-  /// D256 escape: count this app start when it ended "unavailable" (main passes true). 시험 주입용 함수들.
+  /// Count this app start when it ended "unavailable" (main passes true). 시험 주입용 함수들.
   final bool countThisStart;
   final Future<int> Function()? noteStart;
   final Future<void> Function()? resetByUserChoice;
@@ -79,7 +79,7 @@ class SecureStorageRecoveryScreen extends StatefulWidget {
   /// Android only (the minimum scope is the plugin's own Android files). null = the current platform.
   final bool? userResetSupported;
 
-  /// D256: 이 폰에서 풀 수 없는 값만 지운다(확인 뒤에만). 시험 주입용.
+  /// 이 폰에서 풀 수 없는 값만 지운다(확인 뒤에만). 시험 주입용.
   final Future<void> Function()? resetUndecryptable;
 
   /// 같은 자리에서 다시 확인한다(앱을 다시 열라고 하지 않는다). 시험 주입용.
@@ -206,7 +206,7 @@ class _SecureStorageRecoveryScreenState
     }
   }
 
-  /// D256 escape: no established cause, so nothing is deleted unless the user explicitly chooses it.
+  /// No established cause, so nothing is deleted unless the user explicitly chooses it.
   Future<void> _confirmResetByUserChoice() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -374,7 +374,7 @@ class _SecureStorageRecoveryScreenState
                 ),
                 const SizedBox(height: 8),
               ],
-              // D256 review P3-1: a way out if the "can never be read" judgment was wrong; deleting stays a choice.
+              // A way out if the "can never be read" judgment was wrong; deleting stays a choice.
               if (undecryptable) ...[
                 OutlinedButton(
                   key: const Key('secureStorageRecheck'),

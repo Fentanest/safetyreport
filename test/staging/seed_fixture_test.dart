@@ -237,7 +237,7 @@ void main() {
           whereArgs: [stagingB9ReportId],
         )).single;
         expect(report['category'], 'parking');
-        // the journal's raw event is the very raw stored for that report (same sha), with a client observation
+        // The journal's raw event is the very raw stored for that report (same sha), with a client observation
         final raw = (await db.query(
           'report_detail_raw',
           where: 'ID=?',
@@ -282,7 +282,7 @@ void main() {
         await seedStagingFixture(openStore: openStore);
         final db = await LocalDbService.db;
         final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
-        // simulate a device seeded before F05: no B9 marker/rows/report
+        // Simulate a device seeded before: no marker/rows/report
         await store.db.delete('outbox', where: "event_id LIKE 'staging-b9-%'");
         await store.db.delete(
           'source_journal',
@@ -377,7 +377,7 @@ void main() {
         final handled = await outboxOf(store, stagingB9RejectedEvent);
         expect(handled['contributor_fingerprint'], isNull);
         expect(handled['dataset_key'], dataset);
-        // rows the transfer has not touched are still bound
+        // Rows the transfer has not touched are still bound
         expect(
           (await outboxOf(
             store,

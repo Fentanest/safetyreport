@@ -13,9 +13,9 @@ object NativeNotifications {
             Notification.Builder(context)
         }
 
-    // ── 변경 알림 태그 (2026-10-18) ──────────────────────────────────────────
+    // 변경 알림 태그
     // 신고·중복군 변경 알림은 대상별 태그(+고정 ID)로 띄운다. 앱 안에서 그 신고를 읽으면(상세 시트·알림 기록·
-    // 푸시 탭) Dart 가 같은 태그로 지운다 — 예전에는 시스템 알림을 지우는 경로가 없어 하나씩 눌러야 사라졌다.
+    // 푸시 탭) Dart 가 같은 태그로 지운다.
     // 같은 신고의 새 변경 알림은 앞 알림을 대신한다(태그·ID 가 같음). PendingIntent requestCode 는 따로 고유하게 둔다.
 
     const val CHANGE_NOTIF_ID = 1

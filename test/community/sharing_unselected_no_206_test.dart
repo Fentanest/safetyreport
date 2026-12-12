@@ -1,4 +1,4 @@
-// §9.2-1: 연동을 선택하지 않은 폰은 206 요청 0 — 처음 실행·동기화·알림 확인·
+// §9.2-1: 연동을 선택하지 않은 폰은 206 요청 0 — 처음 실행·동기화·알림 확인
 // 재시작·오래된 예약. 실제 DB·실제 저장소를 쓴다(일반 async 시험).
 import 'dart:io';
 
@@ -230,7 +230,7 @@ void main() {
   });
 
   test('mayQuerySharingResult distinguishes unknown from no', () async {
-    // P2-5: 판정 실패는 "확인 못 함"이다. 연동 안 함과 합치지 않는다.
+    // 판정 실패는 "확인 못 함"이다. 연동 안 함과 합치지 않는다.
     final throwing = CommunityGate(
       config: testAuthConfig(),
       auth: auth,
@@ -250,7 +250,7 @@ void main() {
   });
 
   test('unreadable gate verdict does not become unselected', () async {
-    // P2-5: 확인 못 함 → 다음 확인에 맡긴다. sharing_unselected로 바꾸지 않는다.
+    // 확인 못 함 → 다음 확인에 맡긴다. sharing_unselected로 바꾸지 않는다.
     auth.setPhase(CommunityAccountPhase.connected);
     final g = CommunityGate(
       config: testAuthConfig(),

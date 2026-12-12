@@ -1,7 +1,7 @@
-// optlink-4.9 CREATION-SCOPE §5 (D228/D244/D246, D265): the native approval of an accepted legacy adoption.
+// the native approval of an accepted legacy adoption.
 // Native (Kotlin legacy-adoption lane, b47a0763) refuses ordinary use of a never-bound legacy control family
 // with BootstrapRequired until recoverControl approves it: sourceVerified(eligible_input) while the plan is
-// awaiting_source, then pendingResolved(published) while it is awaiting_pending (E8, D271: the adoption record is
+// awaiting_source, then pendingResolved(published) while it is awaiting_pending (E8, the adoption record is
 // PUBLISHED; activation and the first bind run after approval in the ordinary bootstrap). Native checks every value
 // (program D == evidence D, the intake record digest, the pinned original audit, plan continuity); this file
 // only builds the exact args_recoverControl body. It grants nothing and decides nothing.
@@ -149,16 +149,16 @@ Map<String, Object?> legacyRecoveryArgs({
   return args;
 }
 
-/// OWNER record origins of the three adoption routes (CREATION-SCOPE §5; [LegacyAdoptionRoute.recordOrigin]).
+/// OWNER record origins of the three adoption routes ([LegacyAdoptionRoute.recordOrigin]).
 final _adoptionOrigins = {
   for (final route in LegacyAdoptionRoute.values) route.recordOrigin,
 };
 
-/// E7 (D270): the approval source of a recorded adoption, read from OWNER's adoption record (never minted
+/// E7: the approval source of a recorded adoption, read from OWNER's adoption record (never minted
 /// here): legacyIntakeId = adoptionOperationId = the record's creationOperationId (the record slot is its
 /// durable store, so a resumed adoption sends the same value) and creationScopeId = the record's
-/// installationId from the F2 adoption boundary. E8 (D271): the record must be PUBLISHED — that is the phase
-/// pendingResolved reports. D370 uses the actual recorded read set; format 1
+/// installationId from the F2 adoption boundary. E8: the record must be PUBLISHED — that is the phase
+/// pendingResolved reports. uses the actual recorded read set; format 1
 /// records use the original all-absent approval. [sourceRevision] identifies one
 /// attempt to deliver the same approval.
 Future<LegacyRecoverySource> readLegacyRecoverySource({
@@ -195,7 +195,7 @@ Future<LegacyRecoverySource> readLegacyRecoverySource({
     throw const CreationActivationRefused('creation_not_published');
   }
   if (install is! String || install.isEmpty) {
-    // A record without the boundary installation ID cannot name creationScopeId (D270: never null).
+    // A record without the boundary installation ID cannot name creationScopeId (never null).
     throw const CreationActivationRefused('creation_unreadable');
   }
   final evidence = record['intakeEvidence'];

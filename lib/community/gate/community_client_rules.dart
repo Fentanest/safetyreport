@@ -80,7 +80,7 @@ class AccountResponse {
 const _transientCodes = {'rate_limited', 'busy', 'server_error'};
 final _retryAfterHeader = RegExp(r'^\d+$');
 
-/// HTTP 응답을 성공 또는 (코드, 일시 오류 여부, 재시도 대기, 인증 오류)로 나눈다(client-rules §2).
+/// HTTP 응답을 성공 또는 (코드, 일시 오류 여부, 재시도 대기, 인증 오류)로 나눈다(client-rules).
 AccountResponse classifyAccountResponse(
   int statusCode,
   String body,
@@ -143,7 +143,7 @@ AccountResponse classifyAccountResponse(
   );
 }
 
-/// status 조회를 시작한 때와 받은 때의 (세대, 모드, 계정)이 같고 세션이 유효해야 그 응답을 쓴다(client-rules §4).
+/// status 조회를 시작한 때와 받은 때의 (세대, 모드, 계정)이 같고 세션이 유효해야 그 응답을 쓴다(client-rules).
 bool isCurrentResponse(Map<String, Object?> started, Map<String, Object?> now) {
   if (now['session'] != 'valid') return false;
   if (started['generation'] != now['generation'] ||

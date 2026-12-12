@@ -1,4 +1,4 @@
-// D274 R2: the upload panel shows the "공유 새로 시작" notice from the restart service state (and nothing otherwise).
+// The upload panel shows the "공유 새로 시작" notice from the restart service state (and nothing otherwise).
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/sharing_recovery_texts.dart';

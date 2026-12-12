@@ -1,0 +1,196 @@
+{
+  "prefs": {
+    "notificationSourcesV1": {
+      "type": "String",
+      "value": "1:sms"
+    },
+    "review_active_days": {
+      "type": "int",
+      "value": 1
+    },
+    "review_first_open_at": {
+      "type": "int",
+      "value": 1767258000000
+    },
+    "review_last_active_day": {
+      "type": "String",
+      "value": "2026-01-01"
+    },
+    "searchFilterPrimarySlotsV1": {
+      "type": "List<String>",
+      "value": [
+        "carNumber",
+        "reportNumber",
+        "statuses",
+        "agency"
+      ]
+    }
+  },
+  "schema": [
+    {
+      "type": "index",
+      "name": "sr_duplicate_hash_v1",
+      "sql": "CREATE INDEX sr_duplicate_hash_v1 ON sr_duplicate_input_v1(payload_hash)"
+    },
+    {
+      "type": "index",
+      "name": "sr_duplicate_report",
+      "sql": "CREATE INDEX sr_duplicate_report ON duplicate_member(report_id, group_id, is_representative)"
+    },
+    {
+      "type": "index",
+      "name": "sr_report_answer",
+      "sql": "CREATE INDEX sr_report_answer ON reports(답변일)"
+    },
+    {
+      "type": "index",
+      "name": "sr_report_category_number",
+      "sql": "CREATE INDEX sr_report_category_number ON reports(category, 신고번호 DESC, ID DESC)"
+    },
+    {
+      "type": "index",
+      "name": "sr_report_watch",
+      "sql": "CREATE INDEX sr_report_watch ON reports(감시목록,ID)"
+    },
+    {
+      "type": "index",
+      "name": "sr_summary_cover",
+      "sql": "CREATE INDEX sr_summary_cover ON reports(ID,category,처리상태,범칙금_과태료,감시목록,신고번호)"
+    },
+    {
+      "type": "table",
+      "name": "duplicate_decision",
+      "sql": "CREATE TABLE duplicate_decision (\n        group_id            TEXT PRIMARY KEY,\n        status              TEXT NOT NULL,\n        representative_mode TEXT NOT NULL,\n        representative_id   TEXT,\n        apply_globally      INTEGER NOT NULL,\n        note                TEXT,\n        updated_at          INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "duplicate_group",
+      "sql": "CREATE TABLE duplicate_group (\n        group_id TEXT PRIMARY KEY,\n        fingerprint TEXT NOT NULL,\n        match_type TEXT NOT NULL,\n        status TEXT NOT NULL,\n        representative_mode TEXT NOT NULL DEFAULT 'auto',\n        representative_id TEXT,\n        member_count INTEGER NOT NULL DEFAULT 0,\n        apply_globally INTEGER NOT NULL DEFAULT 1,\n        note TEXT DEFAULT '',\n        created_at INTEGER,\n        updated_at INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "duplicate_member",
+      "sql": "CREATE TABLE duplicate_member (\n        group_id TEXT NOT NULL,\n        report_id TEXT NOT NULL,\n        report_number TEXT NOT NULL,\n        category TEXT NOT NULL,\n        is_representative INTEGER NOT NULL DEFAULT 0,\n        priority_score INTEGER NOT NULL DEFAULT 0,\n        raw_match INTEGER NOT NULL DEFAULT 0,\n        field_match INTEGER NOT NULL DEFAULT 0,\n        created_at INTEGER,\n        updated_at INTEGER,\n        PRIMARY KEY (group_id, report_id)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "geocode_cache",
+      "sql": "CREATE TABLE geocode_cache (\n        주소정규화 TEXT PRIMARY KEY,\n        원본주소   TEXT,\n        행정구역   TEXT,\n        위도      REAL,\n        경도      REAL,\n        상태      TEXT NOT NULL DEFAULT '',\n        source    TEXT NOT NULL DEFAULT 'kakao',\n        error_message TEXT DEFAULT '',\n        updated_at INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "report_detail_raw",
+      "sql": "CREATE TABLE report_detail_raw (\n        ID         TEXT PRIMARY KEY,\n        raw_zlib   BLOB NOT NULL,\n        raw_sha256 TEXT NOT NULL,\n        raw_size   INTEGER NOT NULL,\n        fetched_at TEXT NOT NULL,\n        source     TEXT NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "report_override",
+      "sql": "CREATE TABLE report_override (\n        ID          TEXT NOT NULL,\n        column_name TEXT NOT NULL,\n        value       TEXT,\n        updated_at  INTEGER NOT NULL,\n        PRIMARY KEY (ID, column_name)\n      )"
+    },
+    {
+      "type": "table",
+      "name": "report_raw",
+      "sql": "CREATE TABLE report_raw (\n        ID          TEXT PRIMARY KEY,\n        raw_content TEXT NOT NULL DEFAULT '',\n        raw_type    TEXT NOT NULL DEFAULT '',\n        saved_at    INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "reports",
+      "sql": "CREATE TABLE reports (\n        ID              TEXT PRIMARY KEY,\n        상태             TEXT,\n        신고번호          TEXT,\n        신고명            TEXT,\n        신고일            TEXT,\n        만족도조사여부     TEXT,\n        별점             INTEGER,\n        별점사유          TEXT DEFAULT '',\n        감시목록          TEXT DEFAULT 'N',\n        처리상태          TEXT,\n        차량번호          TEXT,\n        위반법규          TEXT,\n        범칙금_과태료      TEXT,\n        벌점             TEXT,\n        처리기관          TEXT,\n        처리기관코드        TEXT,\n        담당자            TEXT,\n        답변일            TEXT,\n        발생일자          TEXT,\n        발생시각          TEXT,\n        위반장소          TEXT,\n        주소정규화        TEXT DEFAULT '',\n        행정구역          TEXT DEFAULT '',\n        위도             REAL,\n        경도             REAL,\n        지오코딩상태      TEXT DEFAULT '',\n        종결여부          TEXT DEFAULT 'N',\n        신고내용          TEXT,\n        처리내용          TEXT,\n        지도             TEXT,\n        첨부사진          TEXT,\n        첨부파일          TEXT,\n        보완_첨부사진       TEXT,\n        보완_첨부파일       TEXT,\n        category        TEXT,\n        entry_value     TEXT DEFAULT '',\n        ssnpc_cd        TEXT,\n        ssnpc_type      TEXT,\n        raw_content     TEXT DEFAULT '',\n        synced_at       INTEGER,\n        보완횟수         INTEGER DEFAULT 0,\n        보완_미응답      TEXT DEFAULT 'N',\n        보완_요청자      TEXT DEFAULT '',\n        보완_요청일시    TEXT DEFAULT '',\n        보완_완료일시    TEXT DEFAULT '',\n        보완_요청_내용   TEXT DEFAULT '',\n        보완_신고자_의견 TEXT DEFAULT '',\n        사진_첫촬영       TEXT,\n        사진_끝촬영       TEXT,\n        사진_촬영수       INTEGER\n      )"
+    },
+    {
+      "type": "table",
+      "name": "sr_duplicate_input_v1",
+      "sql": "CREATE TABLE sr_duplicate_input_v1 (\n        ID TEXT PRIMARY KEY, ordinal INTEGER NOT NULL,\n        payload_hash TEXT NOT NULL, legacy_hash TEXT NOT NULL,\n        field_key TEXT NOT NULL, car TEXT NOT NULL, category TEXT NOT NULL,\n        entry_value TEXT NOT NULL, report_number TEXT NOT NULL,\n        fine_rank INTEGER NOT NULL, status_rank INTEGER NOT NULL,\n        answer_rank INTEGER NOT NULL, synced_rank INTEGER NOT NULL\n      )"
+    },
+    {
+      "type": "table",
+      "name": "sr_duplicate_revision_v1",
+      "sql": "CREATE TABLE sr_duplicate_revision_v1 (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, \"built_revision\" INTEGER NOT NULL DEFAULT -1)"
+    },
+    {
+      "type": "table",
+      "name": "sync_meta",
+      "sql": "CREATE TABLE sync_meta (\n        key   TEXT PRIMARY KEY,\n        value TEXT\n      )"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_decision_delete_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_decision_delete_v1\n          AFTER DELETE ON duplicate_decision BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_decision_insert_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_decision_insert_v1\n          AFTER INSERT ON duplicate_decision BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_decision_update_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_decision_update_v1\n          AFTER UPDATE ON duplicate_decision BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_group_delete_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_group_delete_v1\n          AFTER DELETE ON duplicate_group BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_group_insert_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_group_insert_v1\n          AFTER INSERT ON duplicate_group BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_group_update_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_group_update_v1\n          AFTER UPDATE ON duplicate_group BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_member_delete_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_member_delete_v1\n          AFTER DELETE ON duplicate_member BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_member_insert_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_member_insert_v1\n          AFTER INSERT ON duplicate_member BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_meta_duplicate_member_update_v1",
+      "sql": "CREATE TRIGGER sr_dup_meta_duplicate_member_update_v1\n          AFTER UPDATE ON duplicate_member BEGIN\n            UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n          END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_report_raw_delete_v1",
+      "sql": "CREATE TRIGGER sr_dup_report_raw_delete_v1\n            AFTER DELETE ON report_raw BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=OLD.ID\n                ;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_report_raw_insert_v1",
+      "sql": "CREATE TRIGGER sr_dup_report_raw_insert_v1\n            AFTER INSERT ON report_raw BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=NEW.ID\n                ;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_report_raw_update_v1",
+      "sql": "CREATE TRIGGER sr_dup_report_raw_update_v1\n            AFTER UPDATE ON report_raw BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=NEW.ID\n                OR ID=OLD.ID;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_reports_delete_v1",
+      "sql": "CREATE TRIGGER sr_dup_reports_delete_v1\n            AFTER DELETE ON reports BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=OLD.ID\n                ;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_reports_insert_v1",
+      "sql": "CREATE TRIGGER sr_dup_reports_insert_v1\n            AFTER INSERT ON reports BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=NEW.ID\n                ;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "trigger",
+      "name": "sr_dup_reports_update_v1",
+      "sql": "CREATE TRIGGER sr_dup_reports_update_v1\n            AFTER UPDATE ON reports BEGIN\n              DELETE FROM sr_duplicate_input_v1 WHERE ID=NEW.ID\n                OR ID=OLD.ID;\n              UPDATE sr_duplicate_revision_v1 SET revision=revision+1 WHERE id=1;\n            END"
+    },
+    {
+      "type": "view",
+      "name": "reports_effective",
+      "sql": "CREATE VIEW reports_effective AS SELECT r.\"ID\" AS \"ID\", r.\"상태\" AS \"상태\", r.\"신고번호\" AS \"신고번호\", r.\"신고명\" AS \"신고명\", r.\"신고일\" AS \"신고일\", r.\"만족도조사여부\" AS \"만족도조사여부\", r.\"별점\" AS \"별점\", r.\"별점사유\" AS \"별점사유\", r.\"감시목록\" AS \"감시목록\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '처리상태'), r.\"처리상태\") AS \"처리상태\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '차량번호'), r.\"차량번호\") AS \"차량번호\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '위반법규'), r.\"위반법규\") AS \"위반법규\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '범칙금_과태료'), r.\"범칙금_과태료\") AS \"범칙금_과태료\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '벌점'), r.\"벌점\") AS \"벌점\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '처리기관'), r.\"처리기관\") AS \"처리기관\", r.\"처리기관코드\" AS \"처리기관코드\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '담당자'), r.\"담당자\") AS \"담당자\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '답변일'), r.\"답변일\") AS \"답변일\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '발생일자'), r.\"발생일자\") AS \"발생일자\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '발생시각'), r.\"발생시각\") AS \"발생시각\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '위반장소'), r.\"위반장소\") AS \"위반장소\", r.\"주소정규화\" AS \"주소정규화\", r.\"행정구역\" AS \"행정구역\", r.\"위도\" AS \"위도\", r.\"경도\" AS \"경도\", r.\"지오코딩상태\" AS \"지오코딩상태\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '종결여부'), r.\"종결여부\") AS \"종결여부\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '신고내용'), r.\"신고내용\") AS \"신고내용\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '처리내용'), r.\"처리내용\") AS \"처리내용\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '지도'), r.\"지도\") AS \"지도\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '첨부사진'), r.\"첨부사진\") AS \"첨부사진\", COALESCE((SELECT o.value FROM report_override o WHERE o.ID = r.ID AND o.column_name = '첨부파일'), r.\"첨부파일\") AS \"첨부파일\", r.\"보완_첨부사진\" AS \"보완_첨부사진\", r.\"보완_첨부파일\" AS \"보완_첨부파일\", r.\"category\" AS \"category\", r.\"entry_value\" AS \"entry_value\", r.\"ssnpc_cd\" AS \"ssnpc_cd\", r.\"ssnpc_type\" AS \"ssnpc_type\", r.\"raw_content\" AS \"raw_content\", r.\"synced_at\" AS \"synced_at\", r.\"보완횟수\" AS \"보완횟수\", r.\"보완_미응답\" AS \"보완_미응답\", r.\"보완_요청자\" AS \"보완_요청자\", r.\"보완_요청일시\" AS \"보완_요청일시\", r.\"보완_완료일시\" AS \"보완_완료일시\", r.\"보완_요청_내용\" AS \"보완_요청_내용\", r.\"보완_신고자_의견\" AS \"보완_신고자_의견\", r.\"사진_첫촬영\" AS \"사진_첫촬영\", r.\"사진_끝촬영\" AS \"사진_끝촬영\", r.\"사진_촬영수\" AS \"사진_촬영수\" FROM reports r"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-// 계정 복구 화면 라우팅(검수 권고): 연결 등록이 official_account_taken 으로 거절되면
+// 계정 복구 화면 라우팅: 연결 등록이 official_account_taken 으로 거절되면
 // 게이트가 거절 원문 `writer:official_account_taken`을 저장하고(제품 경로 그대로),
 // 리스너가 그 원문을 게이트 상태로 바꾼다(gateStateForAccessRejection). 그 상태로
 // `SafetyReportApp` → `_buildHome`이 실제로 고르는 화면을 본다.

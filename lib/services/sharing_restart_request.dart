@@ -1,10 +1,9 @@
-// D274 "공유 새로 시작" 사용자 확인 기록(설계 v4.3 §2.1, I0-1).
+// 공유 새로 시작 사용자 확인 기록(설계 v4.3 §2.1, I0-1).
 //
 // 경로: `<noBackupFilesDir>/sharing-restart/request.json`. creation-scope 밖이다(그 폴더는 재시작이 옮긴다).
-// 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 9개이고, 하나라도 어긋나면 형식 위반이다
-// (R2 수리 1회차: `failedStarts` 추가 — 시작 단계가 연속으로 끝나지 못한 횟수).
+// 쓰기는 OWNER 개인 파일 모듈(원자 교체). 키는 정확히 9개이고, 하나라도 어긋나면 형식 위반이다.
 // 읽지 못한 기록은 "없음"이 아니다(typed 실패) — 앱은 이 기록을 지우거나 덮어 "없음"으로 만들지 않는다
-// (총괄 결정 5). native(R1)는 이 파일을 직접 읽지 않는다 — OWNER 질의 `TransferQuarantine.restartRequestPending`
+// native는 이 파일을 직접 읽지 않는다 — OWNER 질의 `TransferQuarantine.restartRequestPending`
 // (`RestartRequest.kt`, 계약 E9-5·E9-6)으로만 안다: `requested`이거나 이 판독기와 같은 규칙으로 형식 위반·읽기
 // 실패면 pending이고, 그때 제어 열기를 비고착으로 미룬다. 두 판독은 공용 fixture
 // `packages/app_file_storage/test/fixtures/sharing_restart_request_v1.json`로 묶여 있다.
@@ -102,7 +101,7 @@ final class SharingRestartRecord {
   final String? outcome;
 
   /// 이 확인 기록으로 시작 단계가 연속으로 끝나지 못한 횟수(claim 거절·그 밖 실패). 0 이상. 확인할 때 0.
-  /// 2 이상이면 "다시 열어 주세요"는 이미 틀린 약속이라 화면은 D273 둘째 문구로 바꾼다.
+  /// 2 이상이면 "다시 열어 주세요"는 이미 틀린 약속이라 화면은 둘째 문구로 바꾼다.
   final int failedStarts;
 
   /// 시작 단계가 또 끝나지 못했다(상태는 `requested` 그대로, 다음 시작이 다시 한다).

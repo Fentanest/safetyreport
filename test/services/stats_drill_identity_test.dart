@@ -120,7 +120,7 @@ void main() {
     }
   });
 
-  // 통계 표가 담당자를 앞뒤 공백만 지우고 대소문자를 살려 묶으므로 정확 일치도 대소문자를 구분한다(Opus 검수 결정, 서버와 같음).
+  // 통계 표가 담당자를 앞뒤 공백만 지우고 대소문자를 살려 묶으므로 정확 일치도 대소문자를 구분한다.
   test('exact manager keeps comma and ampersand, trim, and is case-sensitive', () async {
     final db = await LocalDbService.db;
     for (final pair in [(' A,B&C ', 'A,B&C'), (' ÉCOLE ', 'ÉCOLE'), ('İ ΟΣ', 'İ ΟΣ'), ('\uFEFF김민수\u00a0', '김민수')]) {

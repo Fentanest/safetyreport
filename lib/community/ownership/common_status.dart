@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'admission.dart' show AccountUploadControl, ownershipUploadKey;
 
-/// D88 final contract (server 8ac117f6): authenticated own status v2.
+/// Final contract (server 8ac117f6): authenticated own status v2.
 /// Closed DTOs; anything unknown or inconsistent is NOT an admission basis.
 final _decimal = RegExp(r'^(0|[1-9][0-9]{0,18})$');
 final _uuid = RegExp(

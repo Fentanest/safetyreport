@@ -6,7 +6,7 @@ import 'prefs_inbox.dart';
 /// Standalone 알림 감지 큐의 read/append/remove 단일 소스.
 ///
 /// 저장: Kotlin NotificationService 와 앱 모두 수신함 키 [PrefsInbox.queue] 에 항목마다 새 키로 넣는다
-/// (같은 CSV 키를 둘이 읽고-고쳐-쓰면 동시에 쓸 때 한쪽이 사라짐 — G11-5, M-29/M-31 과 같은 원인).
+/// (같은 CSV 키를 둘이 읽고-고쳐-쓰면 동시에 쓸 때 한쪽이 사라짐).
 /// Android의 예전 CSV 키(`standalone_pending_reports`)는 소유권 미확인 자료로 보존한다.
 /// 네이티브 저장소가 없는 환경에서만 예전 CSV 읽기/ACK 호환 경로를 사용한다.
 class PendingReportClaim {

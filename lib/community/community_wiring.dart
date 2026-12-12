@@ -21,7 +21,7 @@ import 'manifest_result.dart';
 import 'lease_liveness.dart';
 import 'soft_reset.dart';
 import '../services/maintenance_service.dart';
-// T5(게이트·초기화) ↔ T6(capture·업로드) 연결 (통합, `contracts/community-ingest/interfaces.md`).
+// T5(게이트·초기화) ↔ T6(capture·업로드) 연결 (`contracts/community-ingest/interfaces.md`).
 //
 // main.dart 가 게이트를 만든 직후 한 번 호출한다. 병렬 작업 중 비어 있던 자리를 실제 구현으로 채우고,
 // 연결이 없을 때 통과하던 경로(fail-open)를 막는다.
@@ -49,7 +49,7 @@ import 'package:flutter/foundation.dart'
 import '../services/sync_engine.dart';
 import '../services/sync_operation_admission.dart';
 
-/// 포그라운드 uploader 용 게이트 어댑터: 새 작업은 60초 이내 재검증(plan §6.1).
+/// 포그라운드 uploader 용 게이트 어댑터: 새 작업은 60초 이내 재검증(plan).
 class LiveGateCheck
     implements
         CommunityGateCheck,
@@ -539,7 +539,7 @@ class CommunityWiring {
       // 원문 보충(같은 grant만)의 앱 화면 진입. 화면 흐름과 같은 공유 판정 서비스로
       // 시작하고, start가 보관하는 진입을 '다시 시도'·앱 복귀 깨우기가 그대로 쓴다.
       // 실제 실행 여부는 run이 그 서비스의 활성 판정으로 정한다(판정 불가는 비활성으로
-      // 바꾸지 않는다). 새 grant로 가는 길은 D206 전체 동기화뿐이다(D217).
+      // 바꾸지 않는다). 새 grant로 가는 길은 전체 동기화뿐이다.
       await RawBackfillRuntime.start(
         store,
         () async => (await communityGate.requireFresh()).canEnter,
@@ -547,7 +547,7 @@ class CommunityWiring {
       );
       await schedule.registerBackgroundJobs();
       await _recoverPendingSharing?.call();
-      // 진행 보고(4-1) ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단(8절).
+      // 진행 보고 ① 앱 시작·게이트 통과 뒤 1회 + 사용자 조치 알림 판단.
       unawaited(BackfillProgress.report(store, start: true));
       // 업로더의 배치별 진행 문구는 동기화 로그에 싣지 않는다 — 동기화가 10건 단위로 'N/M건 전송'을 따로 적는다.
       installPump();
@@ -635,7 +635,7 @@ class CommunityWiring {
     }
   }
 
-  /// D213 assembly: OWNER supplies the strict independent personal snapshot.
+  /// Assembly: OWNER supplies the strict independent personal snapshot.
   /// Missing assembly fails this account change only; there is no legacy route.
   static SharedScopeReader sharedScopeReaderFor(
     CommunityStore store, {

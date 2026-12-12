@@ -1,5 +1,5 @@
 import 'dart:convert';
-// (revoke pending lock) Gate review fixes (mobile-review 1, 4, 5, 7, 8, 16 + low items): a revoked account can log in
+// A revoked account can log in
 // again and reach the consent screen, Client mode is not locked by an unreachable PC, upgrade
 // seeding of the 72-hour grace, and the background withdrawal retry back-off.
 import 'dart:io';
@@ -15,7 +15,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
 
-/// Session whose server account can change while the Kakao member stays (D282-1).
+/// Session whose server account can change while the Kakao member stays.
 class _RejoinAuth extends StubAuthService {
   String fingerprint = 'fp-deleted-account';
   @override
@@ -112,11 +112,11 @@ void main() {
       // Fresh Kakao login made while the revoke is pending.
       current = statusJson(consentState: 'revoked');
       auth.tokenResult = 'fresh-token';
-      // 이번 실행의 새 로그인으로 둔다(D216: 묵은 세션 정리에서 제외, S1과 구분 유지).
+      // 이번 실행의 새 로그인으로 둔다.
       auth.connectedAt = DateTime.now().toUtc().toIso8601String();
       auth.setPhase(CommunityAccountPhase.connected);
       // 완료 조건은 최종 관찰값으로 잡는다(상한 5s). revoke_pending 삭제 직후에
-      // 멈추면 연결·캐시 정리가 끝나기 전 상태를 볼 수 있다(P2-D).
+      // 멈추면 연결·캐시 정리가 끝나기 전 상태를 볼 수 있다.
       var completed = false;
       for (var i = 0; i < 100 && !completed; i++) {
         completed =
@@ -156,7 +156,7 @@ void main() {
     });
   });
 
-  // D282-1: Kakao unlink deletes the server account. A withdrawal still
+  // Kakao unlink deletes the server account. A withdrawal still
   // waiting for that account can never finish with it. The same Kakao member
   // signing in again (new account id) ends the wait; anyone else keeps the
   // "sign in with the withdrawing account" guidance. Synthetic values only.

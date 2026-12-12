@@ -11,8 +11,8 @@ import '../theme/sr_tokens.dart';
 /// 기관·담당자 행의 금액과 건수. 추정 건수는 금액 미확인 건수의 부분집합이다.
 ///
 /// 확정(답변에 적힌 금액)은 과태료 색·굵게, 추정(규칙으로 계산한 법정 최저)은 보조 글자색·보통 굵기에
-/// 점선 "추정" 배지를 붙여 한눈에 구분한다(SQ-U25). 둘을 더한 숫자는 어디에도 보이지 않는다.
-/// 금액은 앱 공통 전체 쉼표 표기([formatWon])를 쓴다(SQ-U22).
+/// 점선 "추정" 배지를 붙여 한눈에 구분한다. 둘을 더한 숫자는 어디에도 보이지 않는다.
+/// 금액은 앱 공통 전체 쉼표 표기([formatWon])를 쓴다.
 class StatsFineBreakdown extends StatelessWidget {
   final AgencyStatRow row;
 

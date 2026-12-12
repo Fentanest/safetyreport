@@ -1,5 +1,5 @@
-// SQ-U09: 월별 처리 추이 세로축 맨 위 눈금 숫자가 차트 위 경계에 걸쳐 절반이 잘리던 문제와 축 글자 10 크기.
-// SQ-U24(당월): '이번 달(집계 중)' 막대가 옅은 색(대비 약 1.9:1)만으로 구분되던 문제 — 빗금 무늬로 구분하고 범례도 같게.
+// 월별 처리 추이 세로축 맨 위 눈금 숫자가 차트 위 경계에 걸쳐 절반이 잘리던 문제와 축 글자 10 크기.
+// '이번 달(집계 중)' 막대가 옅은 색(대비 약 1.9:1)만으로 구분되던 문제 — 빗금 무늬로 구분하고 범례도 같게.
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

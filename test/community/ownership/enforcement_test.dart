@@ -212,7 +212,7 @@ void main() {
         final row = (await store.db.query('v3_source_queue')).single;
         expect(row['source_state'], 'unavailable');
         expect(row['source_id'], '0001');
-        // normal drain reloads the stored raw and sends it as an ordinary input
+        // Normal drain reloads the stored raw and sends it as an ordinary input
         final drain = await collectV3OutboxInputs(
           source: source(),
           queue: queue,
@@ -222,7 +222,7 @@ void main() {
           contains('0001'),
         );
         await queue.acknowledge(drain.deliveredIds);
-        // same requirement revision: still listed, still no duplicate
+        // Same requirement revision: still listed, still no duplicate
         expect(
           await requeueOwnershipReuploads(
             gate: gate,
@@ -247,7 +247,7 @@ void main() {
           ),
           1,
         );
-        // server re-accepted: list empty -> bookkeeping forgotten, nothing owed
+        // Server re-accepted: list empty -> bookkeeping forgotten, nothing owed
         await apply('3', '11');
         expect(await gate.pendingReuploads(), isEmpty);
       },

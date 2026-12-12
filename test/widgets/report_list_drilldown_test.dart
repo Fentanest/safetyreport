@@ -20,7 +20,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../tool/large_data_fixture.dart';
 
-/// WP4: 신고내역 앱바 건수 배지(SQ-U01)와 드릴다운의 지역 필터(SQ-U02).
+/// 신고내역 앱바 건수 배지와 드릴다운의 지역 필터.
 
 Report _report(String number, {String manager = '담당자 가'}) => Report(
   id: 'id-$number',
@@ -154,7 +154,7 @@ final _loadedBody = find.textContaining(RegExp(r'^전체 [1-9][\d,]*건 · '));
 String _comma(int v) =>
     v.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
 
-/// 본문(LocalPagedReportList)의 "전체 N건 · ..." 에서 N 을 읽는다.
+/// 본문(LocalPagedReportList)의 "전체 N건·..." 에서 N 을 읽는다.
 int _bodyTotal(WidgetTester tester) {
   final text = tester.widgetList<Text>(_loadedBody).last.data!;
   return int.parse(
@@ -284,7 +284,6 @@ void main() {
       await tester.longPress(find.text('테스트 신고 SPP-2608-0000101'));
       await tester.pumpAndSettle();
       expect(find.text('1개 선택됨'), findsOneWidget);
-      // 예전에는 분류 목록에서 찾아 빈 목록을 넘겼다.
       expect(
         tester
             .widget<SelectionActionBar>(find.byType(SelectionActionBar))
@@ -327,7 +326,7 @@ void main() {
       expect(p.filter, const ReportFilter());
       expect(p.hasFilter, isFalse);
       expect(p.filtersSeen, isEmpty);
-      // SQ-P09: 분류만 확인하고 200건 목록을 읽지 않는다.
+      // 분류만 확인하고 200건 목록을 읽지 않는다.
       expect(p.categoryLoads, 0);
 
       await tester.pageBack();

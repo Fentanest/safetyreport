@@ -1,4 +1,4 @@
-// 설정의 "직전 DB 로 되돌리기"(감사 SOL-05·R2-03): 단독 모드에서 현재 DB 의 가져오기 직전 사본이 있을 때만 보이고,
+// 설정의 "직전 DB 로 되돌리기": 단독 모드에서 현재 DB 의 가져오기 직전 사본이 있을 때만 보이고,
 // 실 DB ↔ 데모 DB 가 바뀌면 그 DB 기준으로 다시 판단한다. 누르면 확인 뒤 실제로 되돌린다.
 import 'dart:io';
 
@@ -37,16 +37,16 @@ class _Provider extends ReportProvider {
   @override
   Future<void> refreshAll() async => refreshes++;
 
-  // Sol R3: 기본 reevaluateDbOptimize 는 Client 분기에서 새 DB 기준으로 표시를
+  // 기본 reevaluateDbOptimize 는 Client 분기에서 새 DB 기준으로 표시를
   // 다시 맞추려고 DB 를 연다. 위젯 시험의 FakeAsync 영역에서는 실제 DB I/O 가
   // 끝나지 않아 되돌리기 흐름이 멈추므로(실앱 실제 영역에서는 정상 동작), 이
-  // 화면 시험에서는 재판단을 하지 않는다. 표시 재동기화는 VM 시험
-  // (db_optimize_sol_r3_test.dart R3-1a·R3-1b)에서 다룬다.
+  // 화면 시험에서는 재판단을 하지 않는다. 표시 재동기화는 VM 시험에서
+  // 다룬다.
   @override
   void reevaluateDbOptimize() {}
 }
 
-/// 이 앱의 백업(주인 = 시험 계정, 신고 s1 이름 [name]). D178 뒤 남은 입력은 앱 백업뿐이다.
+/// 이 앱의 백업(주인 = 시험 계정, 신고 s1 이름 [name]). 남은 입력은 앱 백업뿐이다.
 Future<void> _makeMobileBackup(String path, String name) async {
   final db = await LocalDbService.db;
   await db.delete('reports');

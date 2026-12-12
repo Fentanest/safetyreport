@@ -1,7 +1,7 @@
-// 이슈 151 후속 V4 확대 Step 2 (B2 · B1-trap 1b): 채택 전 never-bound 구판 `community.db`가
+// 채택 전 never-bound 구판 `community.db`가
 // `adoptUnrecordedStore()`에서 영구 거절되는 두 사유를 로컬 읽기 전용으로 판정한다.
 //
-// Opus M1 (설계 3판 §2-1·§2-2·§2-4):
+// 설계 3판 §2-1·§2-2·§2-4:
 // 채택 전 DB에서는 새 카카오 로그인의 `_changeSession` → `AuthProductLifecycle.ensureInstalled()` →
 // `adoptUnrecordedStore()`가 `producer.apply()` 및 `_storage.write(sessionKey)`보다 선행한다.
 // 따라서 다음 두 상태는 「일시」가 아니라 **이 판(2.8.0)에서 풀릴 길이 없는 영구 막힘이며, 안전상 V4를 열지 않는다**:
@@ -12,7 +12,7 @@
 //
 // 선행 관문: `files.exchange` / `pendingExchange`는 호출 전 `sharedHistoryRestartBlock(facts)`
 // (`facts.personalChange != TransferRead.absent`)가 제안·콜드스타트 양쪽에서 이미 차단한다.
-// `personal.member`(`LocalDbService.kakaoMemberMetaKey`)는 v2.7.5 DB에 없을 수 있으므로 차단 조건에 쓰지 않는다(Opus N3).
+// `personal.member`(`LocalDbService.kakaoMemberMetaKey`)는 v2.7.5 DB에 없을 수 있으므로 차단 조건에 쓰지 않는다.
 import 'dart:convert';
 import 'dart:io' show File;
 
@@ -148,7 +148,7 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
     return const UnboundLegacyNotApplicable('official_account_absent');
   }
 
-  // 4. 세션 원문 검사 (Opus N1 · M1).
+  // 4. 세션 원문 검사.
   // `reauth_required`와 읽을 수 없는 손상 세션(`raw != null`)은 일시가 아니라
   // 이 판(2.8.0)에서 풀릴 길이 없는 영구 막힘이며, 안전상 V4를 열지 않는다.
   final effectiveConfig =
@@ -254,7 +254,7 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
         if (ownerId == login.owner) {
           return const UnboundLegacyNotApplicable('same_phone_active_session');
         }
-        // Neon ④: login_instance 일치·owner_id 불일치는 불일치/손상 DB → fail-closed.
+        // login_instance 일치·owner_id 불일치는 불일치/손상 DB → fail-closed.
         return const UnboundLegacyUnknown('authority_owner_mismatch');
       }
       // raw == null 또는 login.tag != row['login_instance'].
@@ -276,7 +276,7 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
     }
     final contextRows = await db.rawQuery('SELECT * FROM context');
     if (contextRows.length > 1) {
-      // Opus N4(e): CHECK (id = 1) 스키마 위반 손상 DB → fail-closed.
+      // CHECK (id = 1) 스키마 위반 손상 DB → fail-closed.
       return const UnboundLegacyUnknown('context_multiple_rows');
     }
     if (contextRows.length == 1 &&

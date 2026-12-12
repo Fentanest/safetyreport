@@ -1,6 +1,6 @@
-// R8 wire requirement: typed ProtocolUnknown, body0, original intent retained.
+// Typed ProtocolUnknown, body0, original intent retained.
 // Old v1 request/actual slot syntax is preserved in _retained_requirements;
-// actual original-source slots are asserted in dart_bootstrap_source_lifetime_test.
+// Actual original-source slots are asserted in dart_bootstrap_source_lifetime_test.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';

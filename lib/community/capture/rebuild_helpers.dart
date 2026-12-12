@@ -137,7 +137,7 @@ Future<Map<String, Object?>> readRebuildPersonalCommit(
   };
 }
 
-/// 개인 완료한 run 의 staging 만 게시 대상이라는 조건(due 와 merge 가 같은 글자를 쓴다, 이슈 152).
+/// 개인 완료한 run 의 staging 만 게시 대상이라는 조건(due 와 merge 가 같은 글자를 쓴다).
 /// 완료·면제 사실은 개인 DB 에 있어 공유 DB 는 알 수 없다. 공유 쪽에는 원 grant 의 게시 근거
 /// (`rebuild_shared_pending_v1:<run>` meta — 개인 완료 commit 뒤 개인 `publish` 근거에서 만든다)만 남는다.
 /// 구판이 공유 `rebuild_jobs` 에 남긴 완료 행도 같은 의미로 인정한다(구판 인계 중에도 게시를 잃지 않는다).

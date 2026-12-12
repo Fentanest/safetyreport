@@ -76,7 +76,7 @@ class CommunityReset {
           'grant_id': grant,
           'account': account,
           // The Kakao member who asked. If the server deletes this account
-          // (Kakao unlink, D282-1) the same member returns with a NEW account
+          // (Kakao unlink) the same member returns with a NEW account
           // id and can never sign in to this one again ([finishIfRejoined]).
           'kakao_id': await service.sessionKakaoId(),
           'session_connected_at': await service.sessionConnectedAt(),
@@ -276,7 +276,7 @@ class CommunityReset {
   /// The account that asked for the withdrawal is gone on the server: the same
   /// Kakao member is now signed in with a DIFFERENT account id. One Kakao
   /// identity belongs to one server account, so a new id for the same member
-  /// only exists after the old account was deleted (D282-1), and deleting it
+  /// only exists after the old account was deleted, and deleting it
   /// already removed what the withdrawal was removing. A missing or different
   /// member number on either side is never treated as the same person.
   static Future<bool> _rejoinedSameMember(
@@ -631,7 +631,7 @@ class CommunityReset {
 
     /// How the session ends when it is not kept. Default: [CommunityAuthService.disconnect]
     /// (drops whatever session is stored). A caller that may only end ONE known
-    /// session (confirmed Kakao unlink, D290) passes its own; if it throws,
+    /// session (confirmed Kakao unlink) passes its own; if it throws,
     /// everything before it is already done and safe to repeat.
     Future<void> Function()? endSession,
   }) async {

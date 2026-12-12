@@ -1,7 +1,7 @@
 // 계약 벡터 테스트 (네트워크 없음).
 //
 // contracts/community-ingest/vectors/*.json 전 case:
-// observations(32) · canonical-json(5) · schedule(keys 8 + decisions 8) ·
+// observations(32)· canonical-json(5)· schedule(keys 8 + decisions 8)
 // list_refetch(13). 기대값 수정 금지 — 불일치는 실패로 보고한다.
 import 'dart:convert';
 import 'dart:io';

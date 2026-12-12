@@ -36,14 +36,14 @@ void main() {
     gate = (await OwnershipUploadGate.forStore(store, readIdentity: () async => const auth.AuthSessionIdentity(owner: '33333333-3333-4333-8333-333333333333', loginInstance: 'login-b')))!;
   });
   tearDown(() async { await CommunityStore.closeForTest(store.path); await dir.delete(recursive: true); });
-  // EM-P2-H: the token (auth) HTTP of a lane is part of the SAME wire budget.
+  // EM--H: the token (auth) HTTP of a lane is part of the SAME wire budget.
   test('EM-P2-H: token refresh HTTP counts against the slice total', () async {
     var sink=0;
     final raw=MockClient((req)async{sink++;return http.Response('{}',200);});
     final budget=SliceSendBudget(maxRequests:4,maxControl:2,maxTotal:1,deadline:DateTime.now().toUtc().add(const Duration(minutes:5)));
     final api=V3Http(origin:'https://h.invalid',publicKey:'p',client:raw,
       token:({rejected})async{
-        // what CommunityAuthService does for a refresh: an authPrep request
+        // What CommunityAuthService does for a refresh: an authPrep request
         await sendViaEgress(sink:raw,origin:'https://h.invalid',publicKey:'p',accessToken:null,
           packet:FrozenPacket(kind:EgressKind.authPrep,route:'auth/v1/token?grant_type=refresh_token',body:const{},jsonEncoding:true,anonymous:true));
         return 'tok';
@@ -53,7 +53,7 @@ void main() {
     expect(budget.committed+budget.controlCommitted,lessThanOrEqualTo(1));
   });
 
-  // EM-P2-J: a probe lease taken at admission is returned when the request is
+  // EM--J: a probe lease taken at admission is returned when the request is
   // refused BEFORE submission (and that is not recorded as a network failure).
   test('EM-P2-J: pre-submit refusal returns the cloud probe lease', () async {
     var now=DateTime.utc(2026,11,4,12);

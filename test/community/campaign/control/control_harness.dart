@@ -10,7 +10,7 @@
 //   mid-migration auth_product_adapters; the same pattern is inlined in
 //   test/native/android_campaign_host/dart_retained_requirements_*.dart)
 // - FakeNative v1 protocol double (see fake_native.dart tombstone)
-// - FakeWm work-manager double (CampaignWorkPort/WorkObs retired in 3028ad57;
+// - FakeWm work-manager double (CampaignWorkPort/WorkObs retired in;
 //   nothing referenced it — removed with the types)
 library;
 

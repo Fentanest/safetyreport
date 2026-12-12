@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'services/report_policy.dart';
 
 // 상태·처분 기준색.
-// 2026-09-24 UI 리뉴얼(D-02 선택지 c): 모바일이 디자인 토큰 상태색으로 먼저 바뀌었다.
+// 2026-09-24 UI 리뉴얼: 모바일이 디자인 토큰 상태색으로 먼저 바뀌었다.
 // 서버 웹은 별도 작업으로 추종 예정이므로 그 전까지 웹과 모바일 배지 색이 다르다.
 // 배지 글자/배경은 이 기준색을 `StatusTone`(lib/theme/sr_colors.dart)으로 변환해 AA 대비를 맞춘다.
 const serverSupplementColor = Color(0xFFF97316);

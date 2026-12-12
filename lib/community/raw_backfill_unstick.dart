@@ -1,5 +1,5 @@
 import 'package:sqflite/sqflite.dart';
-// 이미 멈춘 기기 풀기 — CLIENT-RULES 2절(2-3). 새 버전 첫 실행에 한 번.
+// 이미 멈춘 기기 풀기. 새 버전 첫 실행에 한 번.
 //
 // 한 트랜잭션에서 지금 run(`meta.raw_backfill.run_id`)의 항목과 marker 를 함께 바꾸고,
 // 끝나면 `meta.raw_backfill_unstick = "2026-10-22.1"` 을 쓴다(값이 있으면 다시 하지 않는다).

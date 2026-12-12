@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 6 on the REAL legacy dispatcher (runLegacyBackgroundTask / backgroundTaskDispatcher):
+// on the REAL legacy dispatcher (runLegacyBackgroundTask / backgroundTaskDispatcher)
 // the WorkManager callback returns — true, false, or the dispatch's error — and the plugin's onTaskStopped
 // completes ONLY after the owned control cleanup actually completed. Values, not just completion.
 import 'dart:async';

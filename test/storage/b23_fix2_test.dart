@@ -1,4 +1,4 @@
-// B2-3 fix round 2 (Reviewer(sol) c781de7c P2): a held exchange whose recovery succeeded but whose release
+// a held exchange whose recovery succeeded but whose release
 // failed keeps its state; the next reclaim releases what is left (no second recovery) and reports success only
 // after both leases are released. Native bridge branch against a mocked channel (DatabaseStorage.debugNativeBridge).
 import 'dart:io';

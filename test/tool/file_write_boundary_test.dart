@@ -158,7 +158,7 @@ fun alias(path: Path) {
     expect(checkAllowList(uses, []), hasLength(4));
   });
   test('copyRecursively (call, import alias, reference) is a native file mutation', () {
-    // Gap reported by the Kotlin file-boundary review (present since 9a1b6b24): a recursive tree copy writes
+    // Gap reported by the Kotlin file-boundary review: a recursive tree copy writes
     // files outside app_file_storage just like copyTo.
     final uses = nativeFileWriteUses("""
 import kotlin.io.copyRecursively as cloneTree
@@ -221,9 +221,9 @@ fun read(db: android.database.sqlite.SQLiteDatabase) {
       final uses = nativeFileWriteUses(File(path).readAsStringSync(), path);
       final deletes = uses.where((u) => u.operation == 'delete').toList();
       // Exact current sites: the reset loop over SQL tables and the generic
-      // v2Delete(table,id) row delete (control v2 path 11e34072). The Kotlin
+      // v2Delete(table,id) row delete. The Kotlin
       // ledger lane removed the delivery, intent and two unit_retry deletes
-      // together with the retired campaign products (integration 9f2ccb9a).
+      // together with the retired campaign products.
       // Every one is db.delete(...) on a SQL table; a new site must be
       // reviewed here, never a file delete.
       expect(deletes, hasLength(2));

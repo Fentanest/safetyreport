@@ -1,4 +1,4 @@
-// P2-7 M4(티켓 흐름): 복원·되돌리기 진입은 직전 verifyForImport 티켓으로만 한다.
+// 복원·되돌리기 진입은 직전 verifyForImport 티켓으로만 한다.
 // 변이(티켓 확인·소모 호출 제거)를 죽인다 — 값 시험은
 // settings_revert_verify_value_test가 실제 화면 흐름으로 단언한다.
 import 'dart:io';

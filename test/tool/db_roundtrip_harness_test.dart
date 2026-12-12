@@ -1,4 +1,4 @@
-// D178: the retired PC import harness cannot enable conversion through env flags.
+// The retired PC import harness cannot enable conversion through env flags.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 

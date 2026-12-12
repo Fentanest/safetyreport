@@ -258,7 +258,7 @@ class ReportFilter {
   List<String> get activeLabels =>
       activeConditions.map((c) => c.label).toList(growable: false);
 
-  /// 활성 조건 하나하나(칩 표시와 개별 해제용, SQ-U16). 순서는 [activeLabels] 와 같다.
+  /// 활성 조건 하나하나(칩 표시와 개별 해제용). 순서는 [activeLabels] 와 같다.
   List<ReportFilterCondition> get activeConditions {
     final list = <ReportFilterCondition>[];
     void add(ReportFilterField field, String label) =>
@@ -332,7 +332,7 @@ class ReportFilter {
     return list;
   }
 
-  /// [field] 조건 하나만 비운 필터(나머지 조건은 그대로, SQ-U16 칩 ×).
+  /// [field] 조건 하나만 비운 필터(나머지 조건은 그대로).
   ReportFilter without(ReportFilterField field) => switch (field) {
     ReportFilterField.name => copyWith(name: ''),
     ReportFilterField.reportNumber => copyWith(reportNumber: ''),

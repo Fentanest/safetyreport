@@ -16,7 +16,7 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../utils/report_display_text.dart';
 
-/// 데이터 수정 탭의 상세 검색(신고내역과 같은 공용 조건). 신고관리 앱바의 검색/필터 아이콘이 부른다(SQ-U16).
+/// 데이터 수정 탭의 상세 검색(신고내역과 같은 공용 조건). 신고관리 앱바의 검색/필터 아이콘이 부른다.
 void openDataEditorFilterSheet(BuildContext context) {
   showSearchFilterSheet(context, provider: context.read<ReportProvider>());
 }
@@ -74,7 +74,7 @@ class _DataEditorPanelState extends State<DataEditorPanel> {
 
   @override
   Widget build(BuildContext context) {
-    // 검색 조건만 구독한다(SQ-P07). 목록은 LocalPagedReportList 가 자료 변경을 따로 본다.
+    // 검색 조건만 구독한다. 목록은 LocalPagedReportList 가 자료 변경을 따로 본다.
     context.select<ReportProvider, ReportFilter>((p) => p.filter);
     final provider = context.read<ReportProvider>();
     return Column(
@@ -529,7 +529,7 @@ class _EditableRecordSheetState extends State<_EditableRecordSheet> {
 
   bool _isEdited(String field) => _siteValues.containsKey(field);
 
-  /// 고친 필드는 이름 옆에 "수정됨"(다시 동기화해도 유지되는 사용자 수정값 — 결정 D-1).
+  /// 고친 필드는 이름 옆에 "수정됨"(다시 동기화해도 유지되는 사용자 수정값).
   Widget _fieldLabel(String field) {
     if (!_isEdited(field)) return Text(field);
     return Row(

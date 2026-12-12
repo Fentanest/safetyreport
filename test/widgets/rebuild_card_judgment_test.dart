@@ -1,6 +1,6 @@
 // RC 316 폴드: 첫 316 기동에서 판정이 끝나기 전의 빈 rebuild 객체가 대시보드에 「시작 대기」 카드로 그려졌다.
 // 판정은 runner 에 붙이지 않은 객체로 먼저 하고, 판정이 「필요」로 끝난 뒤에만 카드([시작])가 보여야 한다.
-// 원인·재현: .team/reports/RCA-FOLD-REBUILD-316-opus.md, .team/reports/rca-fold-rebuild-316-opus/.
+// 원인·재현:.team/reports/RCA-FOLD-REBUILD-316-opus.md,.team/reports/rca-fold-rebuild-316-opus/.
 import 'dart:io';
 
 import 'package:flutter/material.dart';

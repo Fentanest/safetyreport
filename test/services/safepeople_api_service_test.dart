@@ -571,7 +571,7 @@ void main() {
   test(
     'login-required error code re-logs in once instead of using the portal',
     () async {
-      // 공식 3.2.9 D37/D38: 무토큰·만료 토큰 요청은 200 + errorCode 로 거절된다.
+      // 공식 3.2.9: 무토큰·만료 토큰 요청은 200 + errorCode 로 거절된다.
       await StandaloneApiService.fetchReportDetail('SYN1'); // 앱용 세션을 먼저 만든다
       for (final errorCode in [
         'IDOR_APP_UPDATE_REQUIRED',

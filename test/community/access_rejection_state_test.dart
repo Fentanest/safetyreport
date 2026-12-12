@@ -2,7 +2,7 @@
 // 상태로 그대로 복사되어 계정 복구 화면(main.dart, 정확한 이름 비교)과 공유 판정
 // (sharing_assembly.dart, 정확한 이름 비교)을 놓치던 결함의 재현·수리 시험.
 // 옛 커밋 6be8023e의 시험을 바탕으로 했다. 그 시험의 `canContinueInitialSetup` 단언은
-// 그 getter가 이 통합 줄기에 없어(e5f9692e에서 생긴 것) 뺐다. 값은 모두 합성 값이다.
+// 그 getter가 이 통합 줄기에 없어 뺐다. 값은 모두 합성 값이다.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

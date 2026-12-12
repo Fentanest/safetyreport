@@ -77,7 +77,7 @@ class Report {
   final String supplementRequest; // 마지막 round 요청 내용
   final String supplementOpinion; // 마지막 round 의 신고자 보완 의견
 
-  /// false 면 목록용 열만 읽은 신고다(SQ-P06): 신고내용·처리내용·첨부·지도·보완 내용이 비어 있다.
+  /// false 면 목록용 열만 읽은 신고다: 신고내용·처리내용·첨부·지도·보완 내용이 비어 있다.
   /// 상세 시트는 열 때 한 건을 다시 읽는다. 이런 신고를 DB 에 다시 쓰지 않는다.
   final bool detailLoaded;
 
@@ -135,7 +135,7 @@ class Report {
     this.detailLoaded = true,
   });
 
-  /// 필드를 하나도 빠뜨리지 않고 복사한다(손으로 복사하다 새 필드를 놓쳐 저장 때 지워지던 문제 — 저장 계층 재설계 M-22).
+  /// 필드를 하나도 빠뜨리지 않고 복사한다(손으로 복사하다 새 필드를 놓쳐 저장 때 지워지던 문제).
   /// nullable 필드를 null 로 바꾸려면 [clearRating] 처럼 명시한다.
   Report copyWith({
     String? id,
@@ -269,7 +269,7 @@ class Report {
           _nonEmptyText(json['agency_name_current']) ??
           json['처리기관']?.toString() ??
           '',
-      // NULL 보존: DB NULL 을 '' 로 바꾸면 다시 저장할 때 '' 가 된다(REVIEW2 중간-3).
+      // NULL 보존: DB NULL 을 '' 로 바꾸면 다시 저장할 때 '' 가 된다.
       agencyCode: json['처리기관코드']?.toString(),
       manager: json['담당자']?.toString() ?? '',
       status: (json['처리상태'] ?? json['상태'])?.toString() ?? '',

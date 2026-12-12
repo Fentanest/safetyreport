@@ -4,7 +4,7 @@ import '../models/app_mode.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
-/// 실행 모드 표시(D-03). primary 가 두 모드 공통이 되면서 모드 구분을 이 배지가 맡는다.
+/// 실행 모드 표시. primary 가 두 모드 공통이 되면서 모드 구분을 이 배지가 맡는다.
 class ModeBadge extends StatelessWidget {
   final AppMode mode;
   final bool isDemo;

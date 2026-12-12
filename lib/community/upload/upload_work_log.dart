@@ -56,7 +56,7 @@ class UploadWorkLog {
   /// 닫힌 preflight는 고치지 않고 자동으로 다시 begin하지도 않는다.
   ///
   /// native begin 자체가 실패/응답 소실이면(identity·scope는 그대로) inert
-  /// handle로 계속한다 — logger 실패는 업로드 결과를 바꾸지 않는다(MW5/R9).
+  /// handle로 계속한다 — logger 실패는 업로드 결과를 바꾸지 않는다(MW5).
   Future<bool> enterKeyed({
     required String runId,
     required String snapshotOwner,

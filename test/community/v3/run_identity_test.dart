@@ -176,7 +176,7 @@ void main() {
     await linkSessionAttempt(state, sessionId: session, attemptId: attempt);
     final stored = v3CorrelationEntry(
         runId: run, sessionId: session, attemptId: attempt).toString();
-    // prefs bridge round-trip shape (jsonEncode in prod, decode in health).
+    // Prefs bridge round-trip shape (jsonEncode in prod, decode in health).
     expect(healthAttemptIdFromCorr(null), isNull);
     expect(healthAttemptIdFromCorr('not json'), isNull);
     expect(healthAttemptIdFromCorr('{"attempt_id": ""}'), isNull);
@@ -190,7 +190,7 @@ void main() {
   });
 
   test('handshake body, v3 record, prefs bridge and health read agree', () async {
-    // P3-B: onRequest → recordUploadSessionAttempt → v3_corr → health
+    // B: onRequest → recordUploadSessionAttempt → v3_corr → health
     // 한 줄 연결. 거절(reject)돼도 attempt id는 전송 전에 기록된다.
     final cdir = await Directory.systemTemp.createTemp('v3-corr-chain-');
     final cstore = await CommunityStore.open(scopeRoot: '${'${cdir.path}/c.db'}.scope', 

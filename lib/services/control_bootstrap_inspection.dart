@@ -2032,7 +2032,7 @@ Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
   }
   final rawIncarnation = meta['db_incarnation'];
   if (rawIncarnation != null) {
-    // db_incarnation 단독(v2.7.5/D246)이나 receipt.dbUuid 불일치는 공유 이력이다.
+    // db_incarnation 단독이나 receipt.dbUuid 불일치는 공유 이력이다.
     if (receipt == null || receipt.dbUuid != rawIncarnation) return true;
   }
 

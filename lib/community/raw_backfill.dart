@@ -79,7 +79,7 @@ abstract class BackfillItems {
   Future<Map<String, int>> failureCounts(String run);
 }
 
-/// hold 를 대기(자동 재시도 가능)와 실제 실패로 가르는 단일 표(D616·D611·D613).
+/// hold 를 대기(자동 재시도 가능)와 실제 실패로 가르는 단일 표.
 ///
 /// `wait_state` 는 보지 않는다 — 서버가 거절한 항목도 `wait_state: local_repair` 를 달기
 /// 때문이다(`raw_backfill.dart` 의 `result == 'blocked'` 분기). 실패 신호를 먼저 배제하고
@@ -309,7 +309,7 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
   return BackfillSummary(s);
 }
 
-/// 고정적 오류 3회(또는 업로드 확인 3회 retry) → 보류. 보류 횟수에 따라 다음 자동 재시도 시각을 둔다(CLIENT-RULES 1절).
+/// 고정적 오류 3회(또는 업로드 확인 3회 retry) → 보류. 보류 횟수에 따라 다음 자동 재시도 시각을 둔다.
 void holdItem(Map<String, dynamic> item, int now) {
   final count = ((item['hold_count'] as num?)?.toInt() ?? 0) + 1;
   final first = (item['first_held_at'] as num?)?.toInt() ?? now;
@@ -322,7 +322,7 @@ void holdItem(Map<String, dynamic> item, int now) {
   });
 }
 
-/// '다시 시도' 버튼과 2-3 초기화의 되돌림: 처음부터 다시(보류 이력도 지운다).
+/// '다시 시도' 버튼과 초기화의 되돌림: 처음부터 다시(보류 이력도 지운다).
 void resetHold(Map<String, dynamic> item) {
   item.addAll({
     'state': 'pending',
@@ -377,7 +377,7 @@ bool releaseHold(Map<String, dynamic> item, int now) {
 
 /// The same bounded phases, completion and retry rules as PC RawBackfill.
 ///
-/// Error rules (CLIENT-RULES 1, 2026-10-22): a transient error (network, timeout, official 5xx/429, no
+/// Error rules (2026-10-22): a transient error (network, timeout, official 5xx/429, no
 /// `result`, another job's lock, a locked local DB, community maintenance) pauses the run with a growing
 /// interval (60 → 300 → 900 → 3600 s) and never counts against the report. A fixed error counts; three of
 /// them hold the report, and a hold retries by itself (15 min → 1 h → 6 h → 24 h).
@@ -397,7 +397,7 @@ class RawBackfill {
   final BackfillItems? items;
   final bool Function()? shouldYield;
 
-  /// Upload pause (server maintenance, CLIENT-RULES 5). null = not paused; otherwise `{'wake_at': epoch
+  /// Upload pause (server maintenance, 5). null = not paused; otherwise `{'wake_at': epoch
   /// seconds or null}` — the run waits as `paused`/`maintenance` and does no work at all.
   final Future<Map<String, Object?>?> Function()? maintenance;
   final DateTime Function() now;
@@ -612,7 +612,7 @@ class RawBackfill {
                 });
                 holdItem(item, _whole);
               } else {
-                // D528: 지도 공개 적격 여부는 백필 차단 사유가 아니다. 원문이 준비된
+                // 지도 공개 적격 여부는 백필 차단 사유가 아니다. 원문이 준비된
                 // 전 상태 신고를 원문 전송 큐에 넣는다(전송 적격은 서버가 판정).
                 item['eligible'] = true;
                 item['raw_state'] = 'ready';

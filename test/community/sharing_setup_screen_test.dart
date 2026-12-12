@@ -929,7 +929,7 @@ void main() {
           reportFailure: (error, _) => reportedFailures.add(error),
         );
         try {
-          // 옮기기 성공 직후 회수 경로가 먼저 D206 작업을 열고 collect가 개인 입장을 쥔다.
+          // 옮기기 성공 직후 회수 경로가 먼저 복원 작업을 열고 collect가 개인 입장을 쥔다.
           final recoveryGate = _DirectRecoverGate(scope);
           await SharingRecovery.recoverFirstJob(
             gate: recoveryGate,
@@ -1518,7 +1518,7 @@ void main() {
   });
 
   testWidgets('record failure is shown, not swallowed', (tester) async {
-    // P3-1: 서버는 받았는데 휴대폰 기록을 못 남기면 그 사실을 알린다.
+    // 서버는 받았는데 휴대폰 기록을 못 남기면 그 사실을 알린다.
     auth.setPhase(CommunityAccountPhase.connected);
     gate.failRecord = true;
     gate.outstanding = true;

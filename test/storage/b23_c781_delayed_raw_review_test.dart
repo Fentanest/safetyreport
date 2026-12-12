@@ -1,9 +1,8 @@
-// Reviewer(sol) b23-0dcb5821 "재검수 c781de7c" test, brought in as a regression test (.team/reviews/b23-c781de7c-evidence/delayed_raw_review_test.dart).
 // ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, unused_import, duplicate_import, unnecessary_import
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
-// SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
-// /proc/self/fd.
+// PlateGroupSql's raw sqlite3 worker is managed by the engine's
+// SQLite helper. Real helpers and worker isolates; files via
+// proc/self/fd.
 import '../support/darwin_host_storage.dart';
 import '../support/open_fd_probe.dart';
 import 'dart:async';
@@ -156,7 +155,7 @@ Future<void> _deadEngine(List<Object> a) async {
   Isolate.exit();
 }
 
-/// Fault injection (B2-2 fix round 2): rows come back with `closed: false` while the raw connection is still
+/// Fault injection: rows come back with `closed: false` while the raw connection is still
 /// open; the worker closes it 1500 ms later and only then exits.
 Map<String, Object?> _rowsWithoutCloseEntry(Object? a) {
   final path = (a as List)[0] as String;
@@ -177,7 +176,7 @@ SqfliteIsolate _helper(String owner) =>
 /// Until the owner's raw workers are no longer running. A helper ends only after its running workers closed
 /// themselves or exited (`srRawQuiesceAll`), so a helper that is gone means the same. Not a time budget: the
 /// old 100 polls x 100 ms crashed on `lookupHelper(owner)!` when the helper ended between two polls under load
-/// (same cause and fix as b22_raw_worker_test 146ad0dc). A worker that never ends fails by the test timeout.
+/// A worker that never ends fails by the test timeout.
 Future<void> _untilIdle(String owner) async {
   while (true) {
     final port = OrphanDbRecovery.lookupHelper(owner);
@@ -236,7 +235,7 @@ void main() {
       final d = await _engine(path, owner, start: true, holdMs: 1200);
       final src = _Receipts([workerRow(owner, d)]);
       OrphanDbRecovery.source = src;
-      // Leave it idle past the P9 grace; a user may reopen the app much later than two seconds.
+      // Leave it idle past the grace; a user may reopen the app much later than two seconds.
       await Future<void>.delayed(const Duration(seconds: 5));
       final state = await HelperExitObserver.state(d.host);
       final recovered = await OrphanDbRecovery.reclaim(path);
@@ -377,8 +376,8 @@ void main() {
   test(
     '14: an explicit stop of a running raw lookup waits for its own close (never killed mid-SQL), then its exit; no file open',
     () async {
-      // B2-2 fix round 1: an immediate kill can land between an FFI open/prepare and its native finalizer
-      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3/
+      // an immediate kill can land between an FFI open/prepare and its native finalizer
+      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3
       // immediate-kill-leak.log). The stop now takes effect after the worker's synchronous work.
       final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);
       final sw = Stopwatch()..start();

@@ -1,4 +1,4 @@
-// P2-4(a): 동의 전 공식 로그인 단계 보고(SetupProgressReporter)는 공유 판정
+// 동의 전 공식 로그인 단계 보고(SetupProgressReporter)는 공유 판정
 // 문 뒤에 둔다. 옛 206 세션(토큰)이 남아 있어도 미선택 폰은 206 요청 0.
 // 가짜 서버의 모든 요청(requests)이 0임을 단언한다.
 import 'package:flutter/material.dart';

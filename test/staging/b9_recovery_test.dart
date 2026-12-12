@@ -1,7 +1,7 @@
-// D117 / INT-P2-A: B9 recovery of a 2.6.4 `schema_invalid` dead_letter row.
+// Recovery of a 2.6.4 `schema_invalid` dead_letter row.
 //
-// P0 seed shape = real 2.6.4 capture output. P1 legacy transfer characterization (always sealed for real
-// raw rows). P2 recovery = v3 stored-source discovery (not the legacy transfer) re-sends the report from the
+// seed shape = real 2.6.4 capture output. legacy transfer characterization (always sealed for real
+// raw rows). recovery = v3 stored-source discovery (not the legacy transfer) re-sends the report from the
 // personal DB's original raw; negatives = what cannot recover. Staging flavor only (needs the staging seed).
 import 'dart:convert';
 import 'dart:io';
@@ -219,8 +219,8 @@ void main() {
         for (final id in events) {
           expect(await journal(store, id), before[id]);
         }
-        // without a historical-owner proof (none exists for 2.6.4 rows) the summary line is the 'unknown' one;
-        // the 'sealed' line (reworded by D117) needs an origin proof and is covered by upload_panel_test
+        // Without a historical-owner proof (none exists for 2.6.4 rows) the summary line is the 'unknown' one;
+        // The 'sealed' line needs an origin proof and is covered by upload_panel_test
         final summary = await LegacyOutbox.summary(
           store.db,
           v3StateScope(
@@ -264,7 +264,7 @@ void main() {
         );
         expect(queued.single['source_state'], 'ready');
         expect(queued.single['delivery'], 'pending');
-        // same original raw as the 2.6.4 journal row and the personal DB; no client report number on the wire
+        // Same original raw as the 2.6.4 journal row and the personal DB; no client report number on the wire
         final rejectedRaw =
             (jsonDecode(
                       (await journal(
@@ -313,7 +313,7 @@ void main() {
           hasLength(1),
           reason: 'no duplicate queue row for the same identity',
         );
-        // the original rows stay as 2.6.4 left them (no closure table, D117)
+        // The original rows stay as 2.6.4 left them
         expect(
           (await store.db.query(
             'outbox',

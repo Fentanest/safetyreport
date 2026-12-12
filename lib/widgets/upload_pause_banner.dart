@@ -17,7 +17,7 @@ class UploadPauseBanner extends StatelessWidget {
     builder: (context, pause, _) {
       if (pause == null) return const SizedBox.shrink();
       final theme = Theme.of(context);
-      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다(B3). 여기서 두면 띠마다 쌓인다.
+      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다. 여기서 두면 띠마다 쌓인다.
       return Material(
         key: const Key('uploadPauseBanner'),
         color: theme.colorScheme.secondaryContainer,

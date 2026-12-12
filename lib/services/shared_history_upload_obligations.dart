@@ -634,7 +634,7 @@ class _Snapshot {
               'quarantined',
             }.contains(row['projection_status']);
       }
-      // D528·D542(이슈 156): 완료/비완료(eligible)를 가리지 않고, 정산 증거가 없는
+      // 완료/비완료(eligible)를 가리지 않고, 정산 증거가 없는
       // journal 행은 모두 미정산 업로드 의무다. 비완료 백업 행도 같은 규칙으로 본다.
       if (!settled) {
         // A V3 proof can settle a journal event even when its old ACK column is empty.
@@ -1386,7 +1386,7 @@ class _Snapshot {
         final run = key.substring('rebuild_shared_pending_v1:'.length);
         final marker = _object(value);
         final job = _rebuilds[run];
-        // 개인 DB 에서 완료한 run(이슈 152)의 게시 근거는 공유 `rebuild_jobs` 에 짝이 없다. 이 표식만 공유에 남고,
+        // 개인 DB 에서 완료한 run의 게시 근거는 공유 `rebuild_jobs` 에 짝이 없다. 이 표식만 공유에 남고,
         // origin 으로 구별한다. 구판이 적은 표식은 그대로 공유 완료 행과 맞춰 본다.
         final personalOrigin = marker['origin'] == 'personal_v2';
         if (!_keys(marker, {

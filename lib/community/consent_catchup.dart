@@ -2,7 +2,7 @@ import 'auth/auth_commit_fence.dart' show AuthFenceWait;
 import 'sharing/sharing_status.dart';
 import 'upload/share_upload_service.dart';
 
-/// One entry adapter to UPLOAD's D206 full-sync service. The service/factory owns
+/// One entry adapter to UPLOAD's full-sync service. The service/factory owns
 /// durable job identity and collection; this adapter has no crawler, timer,
 /// outbox producer, old-job completion marker or manifest request of its own.
 ///

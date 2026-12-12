@@ -429,7 +429,7 @@ class AuthCommitFence {
     }
   }
 
-  /// The authority row checks without a database (D274 B′, design v4.5): [tablePresent] is the
+  /// The authority row checks without a database (B′, design v4.5): [tablePresent] is the
   /// `sqlite_master` answer for `auth_authority`, [rows] every row of `id=1` exactly as sqflite returned them
   /// (or as the native strict copy read hands them over, unwrapped to the same Dart types). The same function
   /// interprets both, so there is one interpreter. Throws [AuthFenceWait] `auth_row_invalid`.

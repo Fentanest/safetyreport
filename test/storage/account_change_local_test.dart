@@ -1,4 +1,4 @@
-// 세션 없는 폰의 공식 계정 변경이 206 없이 끝까지 되는지 검증한다 (D213).
+// 세션 없는 폰의 공식 계정 변경이 206 없이 끝까지 되는지 검증한다.
 //
 // 게이트는 로컬 주인(직접 번호 + DB 표식)으로 판정하고, 실행 모드는 주입된
 // SharedScopeReader 판정이 정한다. run()의 나머지 단계는 206 세션·원격 해제
@@ -85,7 +85,7 @@ void main() {
       expect(done, isFalse);
       expect(await LocalDbService.dbOwner(), '910001');
     }, createHttpClient: (_) => throw const SocketException('blocked'));
-    // native 설치가 돌지 않았다(공유 세션 전환 없음).
+    // Native 설치가 돌지 않았다(공유 세션 전환 없음).
     expect(AuthCommitFenceBindings.sessionTransitions, isNull);
   });
 

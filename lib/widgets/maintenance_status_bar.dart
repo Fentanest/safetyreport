@@ -37,7 +37,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
   final Set<(String, String)> _visibleCompletions = {};
   List<MaintenanceJob> _latestJobs = const [];
 
-  /// 앱이 보이는가. hidden/paused 면 확인을 멈추고 resumed 에서 즉시 한 번 확인한다(SQ-P04).
+  /// 앱이 보이는가. hidden/paused 면 확인을 멈추고 resumed 에서 즉시 한 번 확인한다.
   bool _foreground = true;
   bool _inFlight = false;
 
@@ -189,7 +189,7 @@ class _MaintenanceStatusBarState extends State<MaintenanceStatusBar>
       if (done.isEmpty && errors.isEmpty && partials.isEmpty) {
         if (_wasActive || _doneIsPartial) {
           // idle 정리(복원·닫기로 멈춤) — '작업 완료'로 보이지 않게 조용히 지운다.
-          // error 표시는 다음 상태 변화 전까지 유지한다(기존 동작).
+          // error 표시는 다음 상태 변화 전까지 유지한다.
           _hideTimer?.cancel();
           _visibleCompletions.clear();
           setState(() {

@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-3 fix round 1 (Reviewer(sol) b23-0dcb5821): a refused exchange-record recovery keeps the handed-over
+// a refused exchange-record recovery keeps the handed-over
 // scope and is retried under it; a helper whose creator is gone retires once it holds nothing, and its
 // name goes with it. Real FFI helpers, real files; native leases modelled by [_Scope].
 import '../support/darwin_host_storage.dart';

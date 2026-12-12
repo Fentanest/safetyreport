@@ -1,6 +1,6 @@
 // 일관된 DB 사본(copyDatabaseConsistent). 가상 표 검사는 호스트 SQLite 에 있는 fts5 로 한다(Android 기본 SQLite 는 fts3/4 — 보조 표를 만드는 방식은 같다).
 // 일관된 DB 사본(copyDatabaseConsistent) — 이전 DB 백업과 초기화 크롤링 사전 백업이 쓴다.
-// VACUUM INTO 는 SQLite 3.27 부터라 Android 7~10(API 24~29)에서 실패한다(Sol 재검증 4). 호스트 SQLite 로는 그 실패를 재현할 수 없어서
+// VACUUM INTO 는 SQLite 3.27 부터라 Android 7~10(API 24~29)에서 실패한다. 호스트 SQLite 로는 그 실패를 재현할 수 없어서
 // 사본 내용을 원본과 전부 비교하고, 앱 코드가 VACUUM INTO 를 다시 실행하지 않는지 소스로도 확인한다.
 import 'dart:io';
 import 'dart:isolate';

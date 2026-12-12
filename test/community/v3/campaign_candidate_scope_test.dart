@@ -1,5 +1,5 @@
-// I10f: campaign candidate/audit selection was removed (D185/D206); old source
-// text retained in .reference. The remaining normal admission, original bytes,
+// Campaign candidate/audit selection was removed; old source
+// text retained in.reference. The remaining normal admission, original bytes,
 // receipt isolation, identity/revision and restart requirements execute here.
 import 'package:flutter_test/flutter_test.dart';
 import 'retired_campaign_fixture.dart';

@@ -1,5 +1,5 @@
-// D228/D244/D246 OWNER intake reader (D) fail-first.
-// 실제 저장소에서 OwnerLegacyIntake 10키를 엄격 판독: present/absent/
+// OWNER intake reader fail-first.
+// 실제 저장소에서 OwnerLegacyIntake 10키를 엄격 판독: present/absent
 // unreadable/malformed. 읽기 실패를 absent로 낮추지 않는다.
 import 'dart:async';
 import 'dart:convert';
@@ -89,7 +89,7 @@ void main() {
     }
   });
 
-  /// v2.7.5 모양 community.db: base표 전부 + 중립 meta + D250 중립 행.
+  /// v2.7.5 모양 community.db: base표 전부 + 중립 meta + 중립 행.
   Future<String> seedClean({String? incarnation}) async {
     final path =
         '${dir.path}/community-${DateTime.now().microsecondsSinceEpoch}.db';
@@ -1436,7 +1436,7 @@ void main() {
       await withPair('kakao_required', '3', 3),
       RecoveryIntakeReadStatus.absent,
     );
-    // pair 깨짐은 trace.
+    // Pair 깨짐은 trace.
     expect(
       await withPair('kakao_required', '3', 4),
       RecoveryIntakeReadStatus.present,
@@ -1735,7 +1735,7 @@ void main() {
     );
   });
 
-  // R1: classifyIntakeTableReadError 호출 지점 10곳을 실제 DB 읽기 실패로
+  // classifyIntakeTableReadError 호출 지점 10곳을 실제 DB 읽기 실패로
   // 하나씩 재현한다. 각 시험은 그 지점 하나만 실패하게 만들고 10키 전체를
   // 값으로 단언한다 — 그 지점의 catch를 absent로 낮추면 해당 키가 absent가
   // 되어 시험이 죽는다.
@@ -1883,7 +1883,7 @@ void main() {
     });
 
     test('지점 5 leases 컬럼 어긋남(zzz만) → recoveryHistory', () async {
-      // 검수자 재현과 같은 방법.
+      // 실패를 같은 방법으로 재현한다.
       expect(
         await communityWith([
           'DROP TABLE leases',

@@ -231,7 +231,7 @@ class LegacyDuplicateRebuild {
       }
     }
 
-    // 사용자 판단(duplicate_decision)이 기존 그룹 행보다 우선한다 — 그룹이 사라졌다 다시 생겨도 유지(결정 D-6, M-18).
+    // 사용자 판단(duplicate_decision)이 기존 그룹 행보다 우선한다 — 그룹이 사라졌다 다시 생겨도 유지.
     for (final decision in await db.query('duplicate_decision')) {
       final groupId = decision['group_id']?.toString() ?? '';
       if (groupId.isEmpty) continue;

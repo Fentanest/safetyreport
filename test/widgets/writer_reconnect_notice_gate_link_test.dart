@@ -1,4 +1,4 @@
-// b41: 시작 때 홈을 게이트 연결보다 먼저 열어도 대시보드의 「다른 휴대폰에서 공유를
+// 시작 때 홈을 게이트 연결보다 먼저 열어도 대시보드의 「다른 휴대폰에서 공유를
 // 시작했어요」 안내가 게이트가 붙는 순간 나와야 한다. 게이트를 처음 읽을 때 null 이면
 // 다시 그릴 계기가 없던 회귀를 고정한다.
 import 'dart:async' show FutureOr;
@@ -74,7 +74,7 @@ void main() {
 
       final gate = _SupersededGate();
       addTearDown(gate.dispose);
-      // main 은 홈을 먼저 열고 그 뒤에 CommunityWiring.wire 로 게이트를 붙인다.
+      // Main 은 홈을 먼저 열고 그 뒤에 CommunityWiring.wire 로 게이트를 붙인다.
       CommunityWiring.gate = gate;
       await tester.pump();
 

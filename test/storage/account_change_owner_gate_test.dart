@@ -1,5 +1,5 @@
-// P2: 공식 계정 변경 진입 게이트(`requireLocalOwnerForChange`) 진리표 고정.
-// D213: 게이트는 로컬 주인(직접 번호 + DB 표식 + 세션 대조)만 고정하고
+// 공식 계정 변경 진입 게이트(`requireLocalOwnerForChange`) 진리표 고정.
+// 게이트는 로컬 주인(직접 번호 + DB 표식 + 세션 대조)만 고정하고
 // 실행 모드(localOnly 표식)는 돌려주지 않는다. 경로는 SharedScopeAssessment가
 // 정한다. 세션 유무 셀은 대조(통과/거절)만 고정한다.
 //

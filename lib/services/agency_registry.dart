@@ -1,11 +1,9 @@
 // 기관·지역 registry 런타임 스냅샷 (shared/agency-region-registry).
 //
-// PC `services/agency_registry.py` 와 같은 규칙: 원문 기관코드·기관명은 사실로
-// 보존하고, 통계·표시용 현행명과 통계 키는 이 스냅샷에서만 계산한다.
+// 원문 기관코드·기관명은 사실로 보존하고,
+// 통계·표시용 현행명과 통계 키는 이 스냅샷에서만 계산한다.
 // 확인된 코드(현존·승계·별칭 유일)는 현행명 + agency_stat_key, (구) 분기는
 // '(구)' 표시 + 별도 src 키, 미확정은 기존 normalize 로 호출자가 폴백한다.
-// REVIEW2 높음-3: 테스트에서만 읽던 snapshot 을 앱 asset 으로 번들하고 실제
-// 표시·집계 경로(local_db_service 통계·지도·조회)에 연결한다.
 //
 // NOTE: lib/ 안의 파일은 analyzer 제한으로 lib/ 밖(shared/)을 import 할 수
 // 없어, 아래 `_resolveAgency`·`_displayAgency` 는
@@ -328,7 +326,7 @@ class AgencyRegistrySnapshot {
   }
 
   /// 현행 표시명 + 통계 키. 스냅샷 미로드가 아니라면 항상 값을 낸다
-  /// (미확정은 원문 표시 + src 키 — PC `_apply_registry_agency_display` 와 같은 규칙).
+  /// (미확정은 원문 표시 + src 키).
   ({String display, String key}) resolveKeyedAgency(String? code, String? name) =>
       _keyedCache[_cacheKey(code, name)] ??= _computeKeyedAgency(code, name);
 
@@ -361,8 +359,7 @@ class AgencyRegistry {
   static Future<void> ensureLoaded() async {
     if (_loaded != null) return;
     try {
-      // 바이트만 읽어 넘기고 UTF-8 해독·JSON 해석·색인을 isolate 한 곳에서 한 번에 한다(SQ-P12).
-      // loadString 은 큰 파일을 따로 해독한 뒤 그 문자열을 다시 isolate 로 복사했다. 문자열 캐시도 남기지 않는다.
+      // 바이트만 읽어 넘기고 UTF-8 해독·JSON 해석·색인을 isolate 한 곳에서 한 번에 한다.
       Future<Uint8List> read(String file) async {
         final data = await rootBundle.load('shared/agency-region-registry/$file');
         return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);

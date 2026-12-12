@@ -171,7 +171,7 @@ class PersistentShareUploadService implements ShareUploadService {
       await scheduleExistingWake(scope, await jobs.nextDue(scope));
       return;
     }
-    // This is invoked inside the private collector. D212 forbids awaiting a
+    // This is invoked inside the private collector. forbids awaiting a
     // fresh server check there. currentScope is the local origin/denial read;
     // the collector renews the job lease in its existing short local SQL step.
     Future<bool> shouldContinue() async =>

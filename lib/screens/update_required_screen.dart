@@ -13,7 +13,7 @@ import '../services/app_exit.dart';
 /// 업데이트 버튼: Play 설치본이면 Play In-App Updates **즉시 업데이트**를 먼저 시도하고, 안 되면 서버가 준
 /// `url.mobile`(없으면 Play 스토어). GitHub APK 설치본은 GitHub 릴리스 주소를 연다.
 ///
-/// 카카오 로그인이 끊겼으면 잠금을 풀 확인(status)을 받을 수 없으므로, 이 화면에서도 카카오 로그인·재로그인을 연다(D3).
+/// 카카오 로그인이 끊겼으면 잠금을 풀 확인(status)을 받을 수 없으므로, 이 화면에서도 카카오 로그인·재로그인을 연다.
 class UpdateRequiredScreen extends StatefulWidget {
   const UpdateRequiredScreen({super.key, required this.requirement, this.auth});
 
@@ -42,7 +42,7 @@ const _playInstaller = 'com.android.vending';
 
 /// 업데이트 주소 고르기(시험 가능하게 뺀 순수 함수).
 /// 2026-10-25 사용자 결정으로 배포는 Google Play 하나다(GitHub 레포 비공개 전환, APK 배포 중단) —
-/// 설치 출처와 관계없이 Play 주소로 보낸다. [installer] 는 호출부 호환을 위해 남긴다.
+/// 설치 출처와 관계없이 Play 주소로 보낸다.
 Uri updateTarget(UpdateRequirement requirement, String? installer) {
   final server = requirement.url;
   final parsed = server == null ? null : Uri.tryParse(server);

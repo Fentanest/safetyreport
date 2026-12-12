@@ -1,4 +1,4 @@
-// D131 P2-1: connection transport errors preserve local access and never adopt an owner.
+// Connection transport errors preserve local access and never adopt an owner.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

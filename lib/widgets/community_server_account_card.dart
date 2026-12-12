@@ -10,7 +10,7 @@ import 'community_card_parts.dart';
 /// 설정 > Client "서버의 커뮤니티 계정" 카드.
 ///
 /// 서버가 인증·세션의 주인이다. 이 카드는 서버 API 만 부르고 Supabase 주소·토큰을 다루지 않는다.
-/// 서버에 닿지 못하면 오류만 보이고 Standalone 로그인으로 바꾸지 않는다(M07).
+/// 서버에 닿지 못하면 오류만 보이고 Standalone 로그인으로 바꾸지 않는다.
 /// 상태가 pending/confirm_required 이고 카드가 보이며 앱이 앞에 있을 때만 약 3초마다 새로 읽는다.
 class CommunityServerAccountCard extends StatefulWidget {
   final String baseUrl;
@@ -185,38 +185,6 @@ class _CommunityServerAccountCardState extends State<CommunityServerAccountCard>
     ),
   );
 
-  // 2026-09-27: 카카오 로그인은 필수(사용자 결정) — 폰에서 서버의 카카오 로그인을 푸는 "연결 해제"는 쓰지 않는다(서버 경로 삭제).
-  // 서버의 카카오 로그아웃(신고 자료 삭제)은 서버 관리자 화면에서만 한다. 필요해지면 되살린다(주석 처리).
-  // Future<void> _disconnect(String name) async {
-  //   final ok = await showDialog<bool>(
-  //     context: context,
-  //     builder: (ctx) => AlertDialog(
-  //       title: const Text('서버의 커뮤니티 계정 연결 해제'),
-  //       content: Text(
-  //         '서버에 연결된 $name 계정을 해제합니다. 서버의 커뮤니티 업로드도 멈춥니다. '
-  //         '신고 데이터는 지워지지 않습니다.',
-  //       ),
-  //       actions: [
-  //         TextButton(
-  //           onPressed: () => Navigator.pop(ctx, false),
-  //           child: const Text('취소'),
-  //         ),
-  //         FilledButton(
-  //           onPressed: () => Navigator.pop(ctx, true),
-  //           child: const Text('연결 해제'),
-  //         ),
-  //       ],
-  //     ),
-  //   );
-  //   if (ok != true) return;
-  //   await _act(
-  //     () => CommunityServerLinkService.disconnect(
-  //       baseUrl: widget.baseUrl,
-  //       apiKey: widget.apiKey,
-  //       client: widget.client,
-  //     ),
-  //   );
-  // }
 
   @override
   Widget build(BuildContext context) {
@@ -485,23 +453,9 @@ class _CommunityServerAccountCardState extends State<CommunityServerAccountCard>
             value: s.uploadEnabled ? '켜짐' : '꺼짐',
           ),
           const SizedBox(height: 12),
-          // "연결 해제" 버튼은 주석 처리(2026-09-27 카카오 로그인 필수) — 서버의 카카오 로그아웃은 서버 관리자 화면에서.
-          // if (manage)
-          //   SizedBox(
-          //     width: double.infinity,
-          //     child: OutlinedButton.icon(
-          //       icon: const Icon(Icons.link_off, size: 18),
-          //       label: const Text('연결 해제'),
-          //       onPressed: _busy
-          //           ? null
-          //           : () => _disconnect(a?.displayName ?? '이'),
-          //     ),
-          //   )
-          // else
-          //   permissionNote(),
           if (manage) ...[
             // 웹 관리자 화면의 "다른 계정으로 다시 연결"과 같은 흐름(서버 /start). 새 계정을 확인하기 전까지
-            // 지금 연결은 그대로다(기술일지 D2-08).
+            // 지금 연결은 그대로다.
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
@@ -539,13 +493,6 @@ class _CommunityServerAccountCardState extends State<CommunityServerAccountCard>
           if (manage)
             CommunityButtonBar(
               children: [
-                // "연결 해제"는 주석 처리(2026-09-27 카카오 로그인 필수).
-                // OutlinedButton(
-                //   onPressed: _busy
-                //       ? null
-                //       : () => _disconnect(a?.displayName ?? '이'),
-                //   child: const Text('연결 해제'),
-                // ),
                 FilledButton.icon(
                   icon: const Icon(Icons.login, size: 18),
                   label: const Text('다시 연결'),

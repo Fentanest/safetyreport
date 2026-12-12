@@ -5,7 +5,7 @@ import '../screens/settings_screen.dart';
 import '../theme/sr_colors.dart';
 import '../services/play_update_status.dart';
 
-/// 하단 5개 탭 앱바의 공통 동작(SQ-U16).
+/// 하단 5개 탭 앱바의 공통 동작.
 ///
 /// 규칙: 모든 탭 앱바는 [SettingsActionButton] 으로 끝나고, 탭별 동작은 그 왼쪽에 둔다.
 /// 목록형 화면의 검색/필터는 앱바 [FilterActionButton] 하나로 열고, 걸린 조건은 본문 맨 위

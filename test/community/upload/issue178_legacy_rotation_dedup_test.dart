@@ -349,7 +349,7 @@ void main() {
           revision: 5,
         );
         await seedOutbox('event_old_pending');
-        // outbox 가 없는 미ACK 옛 사본: 복구가 다시 등록하면 안 된다.
+        // Outbox 가 없는 미ACK 옛 사본: 복구가 다시 등록하면 안 된다.
         await seedJournal(
           eventId: 'event_old_orphan',
           local: _oldLocal,

@@ -1,6 +1,6 @@
 // 이슈 176 1단계: 공용 정의 추출이 동작을 바꾸지 않았음을 고정한다.
 // 옛 SQL 문자열(2.7.24)을 이 시험에 그대로 적어 두고 추출한 조각과
-// 바이트 단위로 같은지 단언한다(ad6a75dc1 검수 3절 방식).
+// 바이트 단위로 같은지 단언한다.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/upload/sendable_queue.dart';
 

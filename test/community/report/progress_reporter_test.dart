@@ -122,7 +122,7 @@ void main() {
     net.advance(const Duration(seconds: 2));
     await send(store, 'periodic');
     expect(net.requests, hasLength(2));
-    // done 이면 periodic 은 보내지 않는다.
+    // Done 이면 periodic 은 보내지 않는다.
     net.advance(const Duration(minutes: 30));
     await send(store, 'periodic', backfill: bf(state: 'done', phase: null));
     expect(net.requests, hasLength(2));
@@ -191,7 +191,7 @@ void main() {
     expect(m['retry_after_s'], 120);
     await ProgressReporter.clearMaintenance(store);
     expect(await ProgressReporter.lastMaintenance(store), isNull);
-    // maintenance 가 아닌 503 은 기록하지 않는다.
+    // Maintenance 가 아닌 503 은 기록하지 않는다.
     net.advance(const Duration(minutes: 2));
     net.handler = (_) => http.Response('{"error":{"code":"busy"}}', 503);
     await send(store, 'start');

@@ -1,4 +1,4 @@
-// D95 §7/§8: structure + runtime evidence that community requests reach the raw
+// Structure + runtime evidence that community requests reach the raw
 // sink ONLY through OwnershipEgress.commitNow (a CommitPermit), and that the
 // publication fence / budget behave as specified.
 //
@@ -58,7 +58,7 @@ bool _hasRecoveryArgument(String source) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   OwnershipEgress.debugRecordSubmissions = true;
-  // D95 §7 + D100-3 structure scan (source scan; see the header note).
+  // §7 + structure scan (source scan; see the header note).
   Iterable<File> productionFiles() => [
     for (final e in Directory('lib/community').listSync(recursive: true))
       if (e is File && e.path.endsWith('.dart')) e,
@@ -79,13 +79,13 @@ void main() {
             RegExp(r'CloudHttpClient\(').allMatches(src).length;
         if (n > 0) counts[f.path] = n;
       }
-      // path -> (count, class). Classes:
-      //  SINK     the one raw sink (CommitPermit required)
-      //  DOMAIN   calls V3Api.post -> V3Http -> egress (no raw client)
-      //  FACTORY  `?? http.Client()` / construction of the raw client that is
+      // Path -> (count, class). Classes:
+      // SINK the one raw sink (CommitPermit required)
+      // DOMAIN calls V3Api.post -> V3Http -> egress (no raw client)
+      // FACTORY `?? http.Client()` / construction of the raw client that is
       //           handed ONLY to OwnershipEgress (sendViaEgress / V3Http sink)
-      //  TEST     test-only wrapper (@visibleForTesting), nothing in lib builds it
-      //  OUT      not a community-ingest/account/auth request (diagnostics,
+      // TEST test-only wrapper (@visibleForTesting), nothing in lib builds it
+      // OUT not a community-ingest/account/auth request (diagnostics,
       //           progress reporters, local attestation spike)
       const expected = <String, (int, String)>{
         'lib/community/ownership/send_coordinator.dart': (1, 'SINK'),
@@ -101,7 +101,7 @@ void main() {
         ),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
         'lib/community/attestation/takeover_proof.dart': (1, 'FACTORY'),
-        // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
+        // Status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
         'lib/community/upload/community_ingest_client.dart': (1, 'FACTORY'),
         'lib/community/gate/community_account_client.dart': (1, 'FACTORY'),
@@ -208,7 +208,7 @@ void main() {
         'lib/community/diagnostics/diagnostics_delivery.dart': 1,
         'lib/community/attestation/local_spike_harness.dart': 1,
         'lib/community/v3/app_runtime.dart': 1,
-        // private `http.Client Function()? _openClient` seam (the regex sees the type name)
+        // Private `http.Client Function()? _openClient` seam (the regex sees the type name)
       });
     },
   );
@@ -412,7 +412,7 @@ void main() {
       final (egress, seen) = await spyEgress(
         readiness: () => OwnershipReady(view(excluded: {'x'})),
       );
-      // excluded source: held
+      // Excluded source: held
       var p = envelope(src: 'never-hashed-as-null');
       // a different key is not held; an unusable id IS held (no 'null' hashing)
       p = FrozenPacket(
@@ -707,7 +707,7 @@ void main() {
       'two engines (separate in-isolate mutexes) exclude each other through the native lease',
       () async {
         // Emulates the JVM singleton + file lock of OwnershipPublicationFence.java:
-        // one holder at a time, shared by every "engine".
+        // One holder at a time, shared by every "engine".
         String? holder;
         final calls = <String>[];
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -782,7 +782,7 @@ void main() {
           ),
         );
         expect(ran, isFalse);
-        // and a later window still works once the backend is reachable again
+        // And a later window still works once the backend is reachable again
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
               NativePublicationBackend.channel,

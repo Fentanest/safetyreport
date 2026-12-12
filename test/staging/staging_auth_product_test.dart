@@ -1,10 +1,10 @@
 import '../support/sharing_fixture.dart';
-// F1 product path: the staging entry installs the same canonical protected
+// The staging entry installs the same canonical protected
 // producer as the app before login. Ported from the retired v1
 // FakeNative/CampaignSliceWiring/ConsentCatchup harness onto the actual typed
 // Kotlin host (AuthProductHostFixture): failures are typed transport errors or
 // a lost reply after the actual native commit, never a fabricated grant.
-// Run with `flutter test --flavor staging` for the F1/P2-2 cases.
+// Run with `flutter test --flavor staging` for the cases.
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart' show PlatformException;

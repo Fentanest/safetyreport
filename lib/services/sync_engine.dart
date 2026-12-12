@@ -268,8 +268,7 @@ class SyncEngine {
   /// (예: 별점 주기가 FGS 를 잡은 채 동기화가 시작·종료) 수집 여부만 따로 보려면 이것을 듣는다.
   static Listenable get runStateChanges => _runStateChanges;
 
-  /// 끝날 때까지 true — [stop] 은 멈춤을 요청할 뿐이라 루프가 실제로 빠져나가야 false 가 된다(M-21: 예전엔 바로
-  /// false 로 바꿔 돌던 작업 위에 새 동기화가 겹쳐 시작될 수 있었다).
+  /// 끝날 때까지 true — [stop] 은 멈춤을 요청할 뿐이라 루프가 실제로 빠져나가야 false 가 된다.
   static bool get isRunning => _running;
 
   /// 시험용: 실제 수집 없이 실행 상태와 [runningListenable] 알림을 바꾼다.
@@ -282,7 +281,7 @@ class SyncEngine {
   static bool _stopRequested = false;
   static final _collectionStopKey = Object();
 
-  /// 사용자 중지 또는 DB 연결 닫기 요청(백업·복원·로그아웃 — M-25).
+  /// 사용자 중지 또는 DB 연결 닫기 요청(백업·복원·로그아웃).
   static bool get _stopping =>
       _stopRequested ||
       LocalDbService.closeRequested ||
@@ -462,7 +461,7 @@ class SyncEngine {
   static SyncSharingStartupBlock? get sharingStartupBlock =>
       readSharingStartupBlock?.call();
 
-  /// D316 승인 문구(글자 그대로). 앱이 그 신고의 응답을 읽지 못한 실패의 신고별 로그.
+  /// 정해진 승인 문구(글자 그대로). 앱이 그 신고의 응답을 읽지 못한 실패의 신고별 로그.
   static const unreadableDetailMessage =
       "앱이 이 신고의 내용을 읽지 못했어요. 설정의 '버그 제보하기'로 알려 주세요.";
 
@@ -1063,8 +1062,7 @@ class SyncEngine {
 
       _log('신고 내역이 없어요.$yearLabel');
       if (isRebuild) {
-        // 정상 인증의 빈 목록(총 0건)도 목록 탐색 완료 → completed (rebuild.md). 예전엔 여기서 돌아가 list_complete 가
-        // 안 적혀 0건 계정이 초기화를 끝낼 수 없었다. PC start.py 와 같은 규칙.
+        // 정상 인증의 빈 목록(총 0건)도 목록 탐색 완료 → completed.
         await markRebuildListComplete(rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
@@ -1359,7 +1357,7 @@ class SyncEngine {
         }
       }
 
-      // 포털로 보강한 사유별 건수(앱용 조회로 못 받은 이유를 사용자·검수자가 알 수 있게, 2026-10-25 사용자 지시).
+      // 포털로 보강한 사유별 건수(앱용 조회로 못 받은 이유를 사용자와 개발자가 알 수 있게, 2026-10-25 사용자 지시).
       final portalReasons = <String, int>{};
       await for (final page in stage.pages(todoOnly: true)) {
         for (final staged in page) {
@@ -1477,7 +1475,7 @@ class SyncEngine {
                 ? consecutivePortalForbidden + 1
                 : 0;
             errors++;
-            // D316: 앱이 이 신고의 응답을 읽지 못한 실패(앱용 응답 계약 불일치, 응답 해석 단계의
+            // 앱이 이 신고의 응답을 읽지 못한 실패(앱용 응답 계약 불일치, 응답 해석 단계의
             // 형식·형 변환 오류)는 다시 받아도 같으므로 '잠시 뒤 다시 시도' 대신 제보를 안내한다.
             // 예외 종류로만 가른다. 실패 처리(건수·저장 안 함·다음 선정)는 같다.
             final unreadable =
@@ -1552,7 +1550,7 @@ class SyncEngine {
       }
 
       // 사이트 목록에서 사라진 신고 정리는 중복군 재계산보다 먼저(지운 신고를 가리키는 중복 멤버가 남지 않게).
-      // 정리 조건은 전체 재동기화이고 목록을 빠짐없이 받았을 때만(M-1, M-20).
+      // 정리 조건은 전체 재동기화이고 목록을 빠짐없이 받았을 때만.
       // rebuild 모드에서는 목록 부재 행을 삭제하지 않는다(orphan 수만 결과에).
       var orphans = 0;
       if (isRebuild) {
@@ -1627,10 +1625,8 @@ class SyncEngine {
         }
       }
 
-      // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다(M-20).
-      // 갈래는 실제 이유로 나눈다(D316): 목록 실패일 때만 목록 실패 글을 쓴다. 예전에는
-      // 목록을 다 받은 다시 불러오기(rebuild)의 상세 오류도 목록 실패 갈래로 떨어져
-      // "목록 0페이지를 불러오지 못해…"가 나왔다.
+      // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다.
+      // 갈래는 실제 이유로 나눈다: 목록 실패일 때만 목록 실패 글을 쓴다.
       if (_stopping) {
         _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
       } else if (rebuildDetailRetriesPaused) {
@@ -1642,12 +1638,12 @@ class SyncEngine {
       } else if (errors == 0) {
         await _saveSyncTime();
       } else if (isRebuild) {
-        // D316: 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
+        // 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
         // 다시 불러오기를 이어서 진행하면 pending·failed_retryable만 다시 받는다
         // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks로 시작하지 않는다.
         _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.');
       } else {
-        // D311: 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
+        // 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
         // 다음 동기화가 다시 받는다 — 받을 대상은 이 시각이 아니라 저장된 행(previous)·
         // detail_status 와 목록을 비교해 고르고(위 상세 선택, shouldRefetchListItem), 실패는
         // 그 입력을 바꾸지 않는다. 시각은 화면 표시만 읽는다(sync_status_card·crawl_screen).
@@ -2049,7 +2045,7 @@ class SyncEngine {
     }
   }
 
-  // ── 「끝난 신고까지 모두 확인」과 기본 멈춤 기준 (이슈 173, D596·D597) ──────────
+  // ── 「끝난 신고까지 모두 확인」과 기본 멈춤 기준 ──────────
   //
   // 목록은 최신순이다(standalone_api_service.fetchReportList — 연도 구간도 최신 연도 먼저).
   // 기본값(체크 안 함)은 한 페이지가 모두 「폰에 있고 폰 상태와 같은 끝난 신고」이고,
@@ -2291,7 +2287,7 @@ class SyncEngine {
       throw CaptureStoreUnavailable('local_capture_store_unavailable');
     }
     // 응답을 해석하는 단계(응답 값만 읽는다). 여기서 나는 형식·형 변환 오류는 앱이 이 응답을
-    // 읽지 못한 것이다 — 원인 형식 이름만 담아 OfficialResponseUnreadable 로 드러낸다(D316).
+    // 읽지 못한 것이다 — 원인 형식 이름만 담아 OfficialResponseUnreadable 로 드러낸다.
     // 앱용 응답 계약 불일치(NativeCompatibilityException)는 이미 고유 형식이라 그대로 둔다.
     final Report parsed;
     final String ev;
@@ -2317,8 +2313,7 @@ class SyncEngine {
     }
     var report = parsed;
 
-    // 주정차 사진 촬영 시각(서버 상세 저장과 같은 시점·규칙) — capture 전에 준비한다
-    // (PC `_prefetch_derived` 와 같은 순서, Astra fine-estimate 2026-10-12): fine_estimate 입력이
+    // 주정차 사진 촬영 시각(서버 상세 저장과 같은 시점·규칙) — capture 전에 준비한다: fine_estimate 입력이
     // local_statistics.dart 와 같은 사진 촬영 시각을 쓰려면 capture() 전에 알아야 한다. 이번에 새로
     // 못 읽었으면(주정차가 아니거나 이미 읽어 둠) 직전 저장값을 그대로 쓴다.
     checkCancel();
@@ -2434,7 +2429,7 @@ class SyncEngine {
         );
       } on LocalDraftRevoked catch (error) {
         // Shared-only transition; the same private response is still saved.
-        // 원 근거의 철회·교체만 원 결정(정해짐)이다. 보류(소유·연결값 모순)는 정해지지 않았다(D235).
+        // 원 근거의 철회·교체만 원 결정(정해짐)이다. 보류(소유·연결값 모순)는 정해지지 않았다.
         cap = null;
         revokedDuringCapture = revocationSettlesSharing(error);
       } catch (_) {
@@ -2525,10 +2520,10 @@ class SyncEngine {
     }
     // 개인 저장 완료 뒤에 깨운다. pending 상태에서 먼저 돌면 업로더가 보낼 행을 찾지 못할 수 있다.
     if (localDraft.hasKnownGrant && cap != null) _wakeCollectionUpload();
-    // 재시도 의도는 개인 저장이 끝나고 공유 쪽도 끝났을 때만 지운다(D235): 공유 관측을
+    // 재시도 의도는 개인 저장이 끝나고 공유 쪽도 끝났을 때만 지운다: 공유 관측을
     // 만들었거나, 연동 안 함·철회가 원 결정으로 정해졌을 때. 판정 서비스가 없거나(개인만
     // 돈 실행 포함) 판정을 읽지 못한 실행은 공유 재시도 의도를 남긴다 — 이미 연동 중인
-    // 폰에서 그 신고의 공유 관측을 다시 만드는 길이 이 의도뿐이다(D206 job은 grant당 한 번).
+    // 폰에서 그 신고의 공유 관측을 다시 만드는 길이 이 의도뿐이다(수집 job은 grant당 한 번).
     // 알려진 grant로 저장하려 했으면 그 저장의 결과(관측 만듦·철회 확인)로만 정한다 —
     // 저장 중 보류(소유·연결값 모순)로 끝났으면 정해지지 않았다.
     final sharingDone = localDraft.hasKnownGrant
@@ -2539,7 +2534,7 @@ class SyncEngine {
     }
     tracker.recordSuccess();
     // 반환 Report(알림·상세 화면이 DB 를 다시 읽지 않고 쓰는 값)에도 추정·오타 보정 판정 맥락을 채운다 —
-    // 통계·업로드와 같은 입력(접수 메뉴·분류·사진 촬영 시각)이어야 같은 금액이 나온다(Astra 재검수 2026-10-12).
+    // 통계·업로드와 같은 입력(접수 메뉴·분류·사진 촬영 시각)이어야 같은 금액이 나온다.
     report = report.copyWith(
       entryValue: ev,
       category: cat,
@@ -2870,7 +2865,7 @@ class SyncEngine {
   }
 
   static Future<void> _saveSyncTime() async {
-    // 원천은 DB 의 last_sync 하나(M-19: 아무도 안 읽던 설정 사본은 없앰).
+    // 원천은 DB 의 last_sync 하나.
     await LocalDbService.setMeta('last_sync', DateTime.now().toIso8601String());
   }
 

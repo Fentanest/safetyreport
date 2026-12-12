@@ -1,6 +1,6 @@
-// D265 native approval of a legacy adoption on the actual Android-channel host (real CampaignControl plugin,
-// Kotlin legacy-adoption lane b47a0763). An empty control file is the D228 input: native refuses ordinary use
-// with BootstrapRequired until recoverControl sourceVerified(eligible_input) → pendingResolved(published, E8)
+// Native approval of a legacy adoption on the actual Android-channel host (real CampaignControl plugin,
+// Kotlin legacy-adoption lane). An empty control file is the input: native refuses ordinary use
+// with BootstrapRequired until recoverControl sourceVerified(eligible_input) → pendingResolved
 // approves it (observe plans it directly). These tests prove the Dart client sends exactly what native verifies (ids passed through, the
 // intake record digest native recomputes, the same identity across steps) and that a refusal stays a refusal.
 import 'dart:io';
@@ -60,7 +60,7 @@ void main() {
     return fixture;
   }
 
-  /// observe plans the empty control file directly (Kotlin table: observe → sourceVerified → pendingResolved).
+  /// Observe plans the empty control file directly (Kotlin table: observe → sourceVerified → pendingResolved).
   Future<ControlRecoveryReply> planned(ControlV2Transport transport) async {
     final observation = await transport.observeRecovery();
     expect(observation.state, ControlRecoveryState.recovering);

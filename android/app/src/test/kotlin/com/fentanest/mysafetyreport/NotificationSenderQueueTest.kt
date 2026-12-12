@@ -11,7 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-// User reproduction: official app answer, followed by KakaoTalk for the same report.
+// Official app answer, followed by KakaoTalk for the same report.
 // Real native SQLite queue contract; Android OS notification delivery is not simulated.
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, application = Application::class, sdk = [28])

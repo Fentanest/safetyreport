@@ -1,5 +1,5 @@
 import '../support/selfhost_client_fixture.dart';
-// 서버 대기 큐에서 처리하지 못한 번호 표시·요청 거부 이유 전달(서버 감사 R7-03·R8-02).
+// 서버 대기 큐에서 처리하지 못한 번호 표시·요청 거부 이유 전달.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

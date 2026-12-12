@@ -78,7 +78,7 @@ void main() {
         f.base.store,
         readIdentity: f.reader.readIdentity,
       ))!;
-      // D95 fixture seeding: an applied complete snapshot (control 6).
+      // an applied complete snapshot (control 6).
       await root.acceptSnapshot(
         OwnershipSnapshot('1', allowed('6'), const [], const []),
       );
