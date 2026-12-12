@@ -1,0 +1,259 @@
+{
+  "v3_transport": {
+    "normal": {
+      "response_keys": [
+        "protocol",
+        "results"
+      ],
+      "token_calls": [
+        "initial"
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest-v3",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "synthetic",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "events",
+            "protocol",
+            "purpose",
+            "request_id"
+          ],
+          "batch_count": 1
+        }
+      ]
+    },
+    "401_refresh": {
+      "response_keys": [
+        "protocol",
+        "results"
+      ],
+      "token_calls": [
+        "initial",
+        "rejected:tok"
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest-v3",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "synthetic",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "events",
+            "protocol",
+            "purpose",
+            "request_id"
+          ],
+          "batch_count": 1
+        },
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest-v3",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "synthetic",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "events",
+            "protocol",
+            "purpose",
+            "request_id"
+          ],
+          "batch_count": 1
+        }
+      ]
+    },
+    "413_too_large": {
+      "error": {
+        "code": "payload_too_large",
+        "status": 413
+      },
+      "token_calls": [
+        "initial"
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest-v3",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "synthetic",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "events",
+            "protocol",
+            "purpose",
+            "request_id"
+          ],
+          "batch_count": 1
+        }
+      ]
+    }
+  },
+  "uploader": {
+    "normal_twenty": {
+      "token_calls": [
+        "initial"
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "sb_publishable_x",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "client_version",
+            "connection_id",
+            "consent_grant_id",
+            "contract",
+            "events",
+            "parser_version",
+            "policy_version",
+            "protocol",
+            "source_app",
+            "source_mode",
+            "trigger"
+          ],
+          "batch_count": 20
+        }
+      ]
+    },
+    "401_refresh": {
+      "token_calls": [
+        "initial",
+        "rejected:tok"
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "sb_publishable_x",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "client_version",
+            "connection_id",
+            "consent_grant_id",
+            "contract",
+            "events",
+            "parser_version",
+            "policy_version",
+            "protocol",
+            "source_app",
+            "source_mode",
+            "trigger"
+          ],
+          "batch_count": 1
+        },
+        {
+          "method": "POST",
+          "path": "/functions/v1/community-ingest",
+          "headers": {
+            "content-type": "application/json",
+            "apikey": "sb_publishable_x",
+            "authorization": "Bearer <token>"
+          },
+          "body_keys": [
+            "client_version",
+            "connection_id",
+            "consent_grant_id",
+            "contract",
+            "events",
+            "parser_version",
+            "policy_version",
+            "protocol",
+            "source_app",
+            "source_mode",
+            "trigger"
+          ],
+          "batch_count": 1
+        }
+      ]
+    },
+    "413_bisect": [
+      {
+        "method": "POST",
+        "path": "/functions/v1/community-ingest",
+        "headers": {
+          "content-type": "application/json",
+          "apikey": "sb_publishable_x",
+          "authorization": "Bearer <token>"
+        },
+        "body_keys": [
+          "client_version",
+          "connection_id",
+          "consent_grant_id",
+          "contract",
+          "events",
+          "parser_version",
+          "policy_version",
+          "protocol",
+          "source_app",
+          "source_mode",
+          "trigger"
+        ],
+        "batch_count": 20
+      },
+      {
+        "method": "POST",
+        "path": "/functions/v1/community-ingest",
+        "headers": {
+          "content-type": "application/json",
+          "apikey": "sb_publishable_x",
+          "authorization": "Bearer <token>"
+        },
+        "body_keys": [
+          "client_version",
+          "connection_id",
+          "consent_grant_id",
+          "contract",
+          "events",
+          "parser_version",
+          "policy_version",
+          "protocol",
+          "source_app",
+          "source_mode",
+          "trigger"
+        ],
+        "batch_count": 10
+      },
+      {
+        "method": "POST",
+        "path": "/functions/v1/community-ingest",
+        "headers": {
+          "content-type": "application/json",
+          "apikey": "sb_publishable_x",
+          "authorization": "Bearer <token>"
+        },
+        "body_keys": [
+          "client_version",
+          "connection_id",
+          "consent_grant_id",
+          "contract",
+          "events",
+          "parser_version",
+          "policy_version",
+          "protocol",
+          "source_app",
+          "source_mode",
+          "trigger"
+        ],
+        "batch_count": 10
+      }
+    ]
+  }
+}
