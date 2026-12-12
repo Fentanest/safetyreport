@@ -54,8 +54,8 @@ class _AgencyAgg {
     // 처리기간은 완료 신고만(이송 답변일이 붙은 처리중·취하 제외).
     if (completed && date.length >= 10 && resp.length >= 10) {
       try {
-        final d = LocalDbService._parseOverviewDate(date);
-        final rd = LocalDbService._parseOverviewDate(resp);
+        final d = _LocalDbStatistics._parseOverviewDate(date);
+        final rd = _LocalDbStatistics._parseOverviewDate(resp);
         final days = d == null || rd == null ? -1 : rd.difference(d).inDays;
         // 날짜가 뒤바뀐(음수) 건은 평균에서 제외.
         if (days >= 0) {
@@ -157,7 +157,7 @@ class _StatsCategoryAccumulator {
         estimatedCount += weight;
       }
     }
-    if (!LocalDbService._overviewCompletedStatuses.contains(
+    if (!_LocalDbStatistics._overviewCompletedStatuses.contains(
       (r['처리상태']?.toString() ?? '').trim(),
     )) {
       return;
@@ -173,7 +173,7 @@ class _StatsCategoryAccumulator {
         .putIfAbsent(keyed.key, () => _AgencyAgg(keyed.display, '', keyed.key))
         .add(r);
     final person = ReportPolicy.norm(r['담당자']);
-    if (LocalDbService._unassignedPersonValues.contains(person)) return;
+    if (_LocalDbStatistics._unassignedPersonValues.contains(person)) return;
     persons
         .putIfAbsent(
           '${keyed.key}\t$person',
