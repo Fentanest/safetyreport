@@ -1400,37 +1400,60 @@ void main() {
               jsonEncoding: true,
             );
 
-            // 1) Stall inside prepareAttempt's `current` check.
+            // 1) Stall inside prepareAttempt's `current` check. The pre-submit
+            //    deadline is a manual timer: the test enters `current()` before
+            //    firing the deadline, so a slow SQLite `cloud.admit()` under CPU
+            //    load can never cancel the send before `current()` runs.
             final currentGate = Completer<bool>();
+            final currentEntered = Completer<void>();
+            final currentScope = _ManualPreSubmitTimerScope();
             Future<http.Response>? actual1;
             try {
-              final timed1 = sendViaEgress(
-                sink: sink,
-                origin: 'https://d.invalid',
-                publicKey: 'p',
-                packet: packet,
-                accessToken: 'synthetic',
-                timeout: const Duration(seconds: 30),
-                preSubmitTimeout: const Duration(milliseconds: 50),
-                current: () => currentGate.future,
-                onSubmitted: () => submitted++,
-                onActual: (future) => actual1 = future,
-              );
-              await expectLater(
-                timed1.timeout(const Duration(seconds: 5)),
-                throwsA(
-                  isA<TimeoutException>()
-                      .having(
-                        (e) => e.duration,
-                        'duration',
-                        const Duration(milliseconds: 50),
-                      )
-                      .having(
-                        (e) => e.message,
-                        'message',
-                        'Pre-submit not completed',
-                      ),
-                ),
+              await _runWithManualPreSubmitTimer(
+                limit: const Duration(milliseconds: 50),
+                scope: currentScope,
+                body: () async {
+                  final timed1 = sendViaEgress(
+                    sink: sink,
+                    origin: 'https://d.invalid',
+                    publicKey: 'p',
+                    packet: packet,
+                    accessToken: 'synthetic',
+                    timeout: const Duration(seconds: 30),
+                    preSubmitTimeout: const Duration(milliseconds: 50),
+                    current: () {
+                      if (!currentEntered.isCompleted) {
+                        currentEntered.complete();
+                      }
+                      return currentGate.future;
+                    },
+                    onSubmitted: () => submitted++,
+                    onActual: (future) => actual1 = future,
+                  );
+                  // Wait until cloud.admit() finished and current() was entered.
+                  await currentEntered.future.timeout(
+                    const Duration(seconds: 5),
+                  );
+                  expect(currentScope.timer, isNotNull);
+                  expect(currentScope.timer!.isActive, isTrue);
+                  currentScope.timer!.fire();
+                  await expectLater(
+                    timed1.timeout(const Duration(seconds: 5)),
+                    throwsA(
+                      isA<TimeoutException>()
+                          .having(
+                            (e) => e.duration,
+                            'duration',
+                            const Duration(milliseconds: 50),
+                          )
+                          .having(
+                            (e) => e.message,
+                            'message',
+                            'Pre-submit not completed',
+                          ),
+                    ),
+                  );
+                },
               );
               currentGate.complete(true);
               expect(actual1, isNotNull);
@@ -1459,36 +1482,57 @@ void main() {
 
             // 2) Stall inside submit's final `windowCurrent` check right before commitNow.
             final windowGate = Completer<bool>();
+            final windowEntered = Completer<void>();
+            final windowScope = _ManualPreSubmitTimerScope();
             Future<http.Response>? actual2;
             try {
-              final timed2 = sendViaEgress(
-                sink: sink,
-                origin: 'https://d.invalid',
-                publicKey: 'p',
-                packet: packet,
-                accessToken: 'synthetic',
-                timeout: const Duration(seconds: 30),
-                preSubmitTimeout: const Duration(milliseconds: 50),
-                current: () async => true,
-                windowCurrent: () => windowGate.future,
-                onSubmitted: () => submitted++,
-                onActual: (future) => actual2 = future,
-              );
-              await expectLater(
-                timed2.timeout(const Duration(seconds: 5)),
-                throwsA(
-                  isA<TimeoutException>()
-                      .having(
-                        (e) => e.duration,
-                        'duration',
-                        const Duration(milliseconds: 50),
-                      )
-                      .having(
-                        (e) => e.message,
-                        'message',
-                        'Pre-submit not completed',
-                      ),
-                ),
+              await _runWithManualPreSubmitTimer(
+                limit: const Duration(milliseconds: 50),
+                scope: windowScope,
+                body: () async {
+                  final timed2 = sendViaEgress(
+                    sink: sink,
+                    origin: 'https://d.invalid',
+                    publicKey: 'p',
+                    packet: packet,
+                    accessToken: 'synthetic',
+                    timeout: const Duration(seconds: 30),
+                    preSubmitTimeout: const Duration(milliseconds: 50),
+                    current: () async => true,
+                    windowCurrent: () {
+                      if (!windowEntered.isCompleted) {
+                        windowEntered.complete();
+                      }
+                      return windowGate.future;
+                    },
+                    onSubmitted: () => submitted++,
+                    onActual: (future) => actual2 = future,
+                  );
+                  // Wait until cloud.admit(), current() and prepareAttempt()
+                  // finished and windowCurrent() was entered.
+                  await windowEntered.future.timeout(
+                    const Duration(seconds: 5),
+                  );
+                  expect(windowScope.timer, isNotNull);
+                  expect(windowScope.timer!.isActive, isTrue);
+                  windowScope.timer!.fire();
+                  await expectLater(
+                    timed2.timeout(const Duration(seconds: 5)),
+                    throwsA(
+                      isA<TimeoutException>()
+                          .having(
+                            (e) => e.duration,
+                            'duration',
+                            const Duration(milliseconds: 50),
+                          )
+                          .having(
+                            (e) => e.message,
+                            'message',
+                            'Pre-submit not completed',
+                          ),
+                    ),
+                  );
+                },
               );
               windowGate.complete(true);
               expect(actual2, isNotNull);
@@ -1520,7 +1564,84 @@ void main() {
               if (!windowGate.isCompleted) windowGate.complete(false);
             }
 
-            // 3) Verify immediate subsequent request is not blocked by a stale probe lease.
+            // 3) Expire while awaiting cloud.admit(), BEFORE current() is
+            //    entered. The manual timer is fired synchronously right after
+            //    sendViaEgress() returns, so this symmetric path is
+            //    deterministic: the timed view sees 'Pre-submit not completed'
+            //    while the actual wire view sees 'Pre-submit cancelled', and
+            //    current() is never called.
+            var currentCalled = false;
+            final admitScope = _ManualPreSubmitTimerScope();
+            Future<http.Response>? actual3;
+            await _runWithManualPreSubmitTimer(
+              limit: const Duration(milliseconds: 50),
+              scope: admitScope,
+              body: () async {
+                final timed3 = sendViaEgress(
+                  sink: sink,
+                  origin: 'https://d.invalid',
+                  publicKey: 'p',
+                  packet: packet,
+                  accessToken: 'synthetic',
+                  timeout: const Duration(seconds: 30),
+                  preSubmitTimeout: const Duration(milliseconds: 50),
+                  current: () async {
+                    currentCalled = true;
+                    return true;
+                  },
+                  onSubmitted: () => submitted++,
+                  onActual: (future) => actual3 = future,
+                );
+                // Attach the actual-view listener before firing, then fire
+                // while admit() is still pending (current() not yet entered).
+                final actualCheck = expectLater(
+                  actual3!,
+                  throwsA(
+                    isA<TimeoutException>()
+                        .having(
+                          (e) => e.duration,
+                          'duration',
+                          const Duration(milliseconds: 50),
+                        )
+                        .having(
+                          (e) => e.message,
+                          'message',
+                          'Pre-submit cancelled',
+                        ),
+                  ),
+                );
+                expect(admitScope.timer, isNotNull);
+                expect(admitScope.timer!.isActive, isTrue);
+                admitScope.timer!.fire();
+                await expectLater(
+                  timed3.timeout(const Duration(seconds: 5)),
+                  throwsA(
+                    isA<TimeoutException>()
+                        .having(
+                          (e) => e.duration,
+                          'duration',
+                          const Duration(milliseconds: 50),
+                        )
+                        .having(
+                          (e) => e.message,
+                          'message',
+                          'Pre-submit not completed',
+                        ),
+                  ),
+                );
+                await actualCheck;
+              },
+            );
+            expect(currentCalled, isFalse);
+            expect(raw, 0);
+            expect(submitted, 0);
+            expect(
+              await store.leaseRow('${cloud.key}:probe'),
+              isNull,
+              reason: 'cloud probe lease must be released after admit timeout',
+            );
+
+            // 4) Verify immediate subsequent request is not blocked by a stale probe lease.
             final followUp = await sendViaEgress(
               sink: sink,
               origin: 'https://d.invalid',
@@ -1566,4 +1687,67 @@ class _OrderedTestSink extends http.BaseClient {
       ),
     );
   }
+}
+
+/// Test-only manual timer for the pre-submit deadline.
+///
+/// [sendViaEgress] creates its pre-submit timer with `Timer(limit, ...)`. The
+/// real wall clock makes that timer race `cloud.admit()`: under CPU load the
+/// SQLite lease can outlive the deadline, so the send is cancelled with
+/// `Pre-submit cancelled` before `current()` is even entered. A
+/// [ZoneSpecification.createTimer] hook swaps in this timer instead, letting
+/// the test fire the deadline only after the intended step was reached.
+class _ManualTimer implements Timer {
+  _ManualTimer(this.duration, this._callback);
+
+  final Duration duration;
+  final void Function() _callback;
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() {
+    _active = false;
+  }
+
+  /// Fires the captured callback exactly once, only while still active.
+  void fire() {
+    if (!_active) return;
+    _active = false;
+    _callback();
+  }
+}
+
+/// Holds the single captured pre-submit timer for one controlled send.
+class _ManualPreSubmitTimerScope {
+  _ManualTimer? timer;
+}
+
+/// Runs [body] in a child zone that hands the FIRST timer created with
+/// [limit] to [scope] instead of the real event loop. Every other timer
+/// (sqflite work, `Future.timeout`, response timers...) is created by the
+/// parent zone unchanged, so unrelated timing keeps its normal behaviour.
+Future<T> _runWithManualPreSubmitTimer<T>({
+  required Duration limit,
+  required _ManualPreSubmitTimerScope scope,
+  required Future<T> Function() body,
+}) {
+  return runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        if (scope.timer == null && duration == limit) {
+          final timer = _ManualTimer(duration, callback);
+          scope.timer = timer;
+          return timer;
+        }
+        return parent.createTimer(zone, duration, callback);
+      },
+    ),
+  );
 }
