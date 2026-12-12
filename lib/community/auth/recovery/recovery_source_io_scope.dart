@@ -1,12 +1,12 @@
-// D221 RECOVERY-PLAN v2 §1.3, §7.4 (ENGINE-ORPHAN §3.2/§7 R1, README "D221 sources bind every phase's owner by
-// controlRecoverySource=sourceCheckId before its first I/O"): the ONE I/O entry of the control-only private
+// A recovery source binds every phase's owner by
+// controlRecoverySource=sourceCheckId before its first I/O: the ONE I/O entry of the control-only private
 // source. The whole validation body (community/personal read-only opens, raw secure/prefs reads, native
 // inspectSequence and the notice) runs inside a single storage activity that native admits against the
 // `recovery_source` owner registered for the native-issued sourceCheckId BEFORE any I/O starts, and that ends
 // only when the body joined. Same shape as BootstrapIoScope (bootstrap_io_scope.dart:90-103).
 //
 // Read-only results that are not SQL (secure storage, prefs, exchange artifacts, installation ID) are only ever
-// consumed by the notice sent INSIDE this activity: if native sealed the lease (engine lost, R1 "read-only
+// consumed by the notice sent INSIDE this activity: if native sealed the lease (engine lost, "read-only
 // result fenced/discarded") the notice is refused and those results are discarded with it.
 //
 // Without the helper reservation or the native `recovery_source` owner (OWNER refuses an unknown/sealed checkId
@@ -72,7 +72,7 @@ abstract final class RecoverySourceIoScope {
     String path,
     Future<T> Function() body,
   ) async {
-    // Darwin: D227 defers iOS control recovery; native never issues a control-only plan there.
+    // Darwin: defers iOS control recovery; native never issues a control-only plan there.
     if (!_androidFenced) {
       throw const RecoverySourceIoUnregistered('recovery_source_unsupported');
     }

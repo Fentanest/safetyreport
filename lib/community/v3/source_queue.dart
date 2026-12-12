@@ -49,7 +49,7 @@ String v3SourceIdentity({
 
 /// Durable provenance for a queue row that [V3SourceQueue.requeueForReupload]
 /// enqueued. The maintenance queue judgement uses this key to explain a pending
-/// item left in an earlier writer scope (issue 176). Written in the same
+/// item left in an earlier writer scope. Written in the same
 /// transaction as the queue row.
 String v3ReuploadSourceKey(String queueScope, String itemId) =>
     'reupload_source:$queueScope:$itemId';
@@ -282,7 +282,7 @@ class V3SourceQueue {
       return _atomic((tx) => initialize(executor: tx));
     }
     final ex = executor ?? db;
-    // Issue 176: provenance for `requeueForReupload` lives in `meta`. A queue
+    // Provenance for `requeueForReupload` lives in `meta`. A queue
     // DB used alone (tests/tools) may not have the community `meta` table yet.
     await ex.execute(
       'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
@@ -323,7 +323,7 @@ class V3SourceQueue {
   }
 
   /// Stored discovery only. Production normal capture uses `discoverStored:
-  /// false` and never calls this (see `app_runtime.dart:1248`). Issue 176: this
+  /// false` and never calls this (see `app_runtime.dart:1248`). This
   /// path writes no `capture_link`/handoff, so if it becomes a production
   /// enqueue path it must also write provenance in the same transaction.
   Future<int> captureNext(V3StoredSource source, {int limit = 20}) async {
@@ -464,7 +464,7 @@ class V3SourceQueue {
   }) {
     if (limit < 1 || limit > 20) throw ArgumentError.value(limit, 'limit');
     if (offset < 0) throw ArgumentError.value(offset, 'offset');
-    // P2-C·P3-2: backoff 중인 행은 창에서 뺀다. 소진 행도 next_retry_ms가
+    // Backoff 중인 행은 창에서 뺀다. 소진 행도 next_retry_ms가
     // 지나야 다시 보인다(1일 간격 재시도).
     final extra = actionableNowMs == null
         ? ''
@@ -492,7 +492,7 @@ class V3SourceQueue {
 
   /// Pending rows that can be worked now: backoff-waiting rows
   /// (`next_retry_ms` in the future) are excluded from pass and cap decisions.
-  /// 소진 행은 backoff가 끝나면 다시 포함된다(1일 간격 재시도, P2-C).
+  /// 소진 행은 backoff가 끝나면 다시 포함된다(1일 간격 재시도).
   Future<int> pendingActionableCount(int nowMs) async {
     final rows = await db.rawQuery(
       "SELECT COUNT(*) n FROM v3_source_queue WHERE scope=? AND delivery='pending'"
@@ -539,7 +539,7 @@ class V3SourceQueue {
 
   /// Refresh a queued row's identity (and optionally state): used when the
   /// send-time reload recovers (unavailable → ready, no requeue next pass)
-  /// or when a missing row is finalized (P3-1: delivered with the missing
+  /// or when a missing row is finalized (delivered with the missing
   /// identity, so capture rediscovers if the content returns).
   Future<void> setIdentity(String itemId, String identity, [String? state]) =>
       _atomic((tx) async {
@@ -626,7 +626,7 @@ class V3SourceQueue {
 
   /// M1d consumes the durable handoff explicitly, even after queue pruning.
   /// The old event remains quarantined. A new item is reloaded before sending.
-  /// Issue 176: no lib caller today; this path writes no `capture_link`. If it
+  /// No lib caller today; this path writes no `capture_link`. If it
   /// is called, it must also write provenance in the same transaction.
   Future<int> reawakenRepair(SqlV3State state, String eventId) => _atomic((
     tx,
@@ -660,7 +660,7 @@ class V3SourceQueue {
   /// (idempotency bookkeeping). Returns false when a live pending row of this
   /// source already exists (it will be re-read anyway; nothing duplicated).
   ///
-  /// Issue 176: a queue row that is left behind after the writer changes must
+  /// A queue row that is left behind after the writer changes must
   /// be explainable. The durable `reupload_source:` provenance is written in
   /// this same transaction. If this path expands, keep that invariant.
   Future<bool> requeueForReupload(

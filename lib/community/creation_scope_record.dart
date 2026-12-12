@@ -1,6 +1,6 @@
-// 원 생성 write-ahead 기록의 고정 namespace·인코딩 (optlink-4.9 gate 1, OWNER 단독).
+// 원 생성 write-ahead 기록의 고정 namespace·인코딩 (gate 1, OWNER 단독).
 //
-// 계약 CREATION-SCOPE §3: 앱 no-backup 아래 OWNER 전용 자식 namespace에
+// 계약: 앱 no-backup 아래 OWNER 전용 자식 namespace에
 // 논리 DB당 1 슬롯. basename·임시·backup family·resolver·정확한 format1
 // 인코딩은 여기서 고정한다(코드 감사에 없음 — 이 파일이 정본).
 // - 루트: 플랫폼 확정값만 쓴다. Android는 네이티브 `getNoBackupFilesDir()`
@@ -24,7 +24,7 @@ import 'package:path/path.dart' as p;
 
 import 'campaign/control/d370_alias_evidence.dart';
 
-/// 플랫폼이 확정한 no-backup 루트 (optlink-4.9 P2).
+/// 플랫폼이 확정한 no-backup 루트.
 ///
 /// 추정 규칙은 없다. Android는 네이티브 `getNoBackupFilesDir()` 값을 채널로
 /// 한 번 받아 캐시하고, 그 값만 쓴다. iOS·그 밖(데스크탑 포함)은 typed
@@ -96,7 +96,7 @@ abstract final class CreationScopeRoots {
   }
 }
 
-/// record 확보·검증 실패의 닫힌 typed 집합 (null 합침 0 — P1).
+/// record 확보·검증 실패의 닫힌 typed 집합 (null 합침 0).
 /// 호출자(open·FLOW 회복)는 코드로 분기한다. `main.dart`는 손대지 않는다
 /// (부트스트랩 실패 값으로 흡수되되, 예외 객체에 코드가 남는다).
 enum CreationScopeFailure {
@@ -112,7 +112,7 @@ enum CreationScopeFailure {
   recordForeign,
   /// record 쓰기 실패.
   writeFailed,
-  /// genesis가 설치 ID를 확보하지 못함(native 판독 실패·채널 없음 — CREATION-SCOPE B행·F1).
+  /// genesis가 설치 ID를 확보하지 못함(native 판독 실패·채널 없음 — B행·F1).
   installationUnavailable,
 }
 
@@ -170,7 +170,7 @@ abstract final class CreationScopeRecord {
   ///
   /// `exists()`는 권한 실패를 없음으로 뭉개므로 부모 목록화로 증명한다
   /// (reader와 같은 규칙). 목록에 이름이 보여도 stat·read가 실패하면
-  /// 그건 "없음"이 아니라 "읽기 실패"다(P2-1/P3).
+  /// 그건 "없음"이 아니라 "읽기 실패"다.
   static Future<bool> slotExists(File file) async {
     final String base = p.basename(file.path);
     final List<FileSystemEntity> names;
@@ -198,7 +198,7 @@ abstract final class CreationScopeRecord {
 
   /// 정식 경로 정규화: 존재하는 부모 디렉터리를 풀고 basename을 붙인다.
   /// 파일 유무와 무관하게 같은 키가 나온다(leaf 자체를 풀면 생성 전후로
-  /// 달라진다 — P1-2). Kotlin도 같은 규칙이다.
+  /// 달라진다). Kotlin도 같은 규칙이다.
   /// 부모가 없으면 폴백하지 않고 명시 거절한다(추정 키 0).
   static Future<String> canonicalize(String target) async {
     final abs = File(target).absolute.path;
@@ -215,14 +215,14 @@ abstract final class CreationScopeRecord {
     }
   }
 
-  /// Exact keys in format 1 and in the D370 format 2 adoption record.
+  /// Exact keys in format 1 and in the format 2 adoption record.
   /// 키 집합(13): format, creationOperationId, logicalStore, stage, dbUuid,
   /// creator, operation, installationId, origin, revision, phase, activation,
   /// intakeDigest.
   /// intakeDigest: 입양 record가 묶인 intake의 digest(없으면 null — genesis는
   /// pre-open inventory에 묶이므로 digest가 없다). 입양 재개는 같은 값을 대조
-  /// 한다(§5 "bound to the intake digest instead of preOpenInventory").
-  /// extra/unknown 키가 있으면 거절한다(계약 §3 — 버전은 format으로만 올린다).
+  /// 한다("bound to the intake digest instead of preOpenInventory").
+  /// extra/unknown 키가 있으면 거절한다(계약 — 버전은 format으로만 올린다).
   static const Set<String> fixedKeys = {
     'format',
     'creationOperationId',

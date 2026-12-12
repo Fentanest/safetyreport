@@ -72,7 +72,7 @@ class SharingRecovery {
     );
     if (!hasEvidence) return false;
     // 업데이트 직후 게이트가 아직 확인 중이면(localCheckPending/isChecking) 과거 동의
-    // 이력만으로 복구 카드를 띄우지 않는다. 확인이 끝나면 다음 평가에서 다시 본다(이슈 157).
+    // 이력만으로 복구 카드를 띄우지 않는다. 확인이 끝나면 다음 평가에서 다시 본다.
     if (!gate.canEnter && (gate.localCheckPending || gate.isChecking)) {
       return false;
     }
@@ -253,7 +253,7 @@ class SharingRecovery {
     );
   }
 
-  /// D200 이행: 이번 업데이트에서 유효 동의자에게 전체 확인 1회를 시작한다.
+  /// 이행: 이번 업데이트에서 유효 동의자에게 전체 확인 1회를 시작한다.
   /// "업데이트만으로 추가 전체 크롤링 없음"은 이 결정으로 대체된다.
   /// 안내 없이 조용히 시작하는 것은 첫 전체 확인이 끝난 사용자뿐이다(진행 값으로
   /// 확인됨). 끝나지 않았으면 안내(shouldShow)가 맡고 여기서 시작하지 않는다.

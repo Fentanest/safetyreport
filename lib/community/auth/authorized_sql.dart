@@ -1,4 +1,4 @@
-// Authprod contract §2: SQL-only actions on the original entered unit's writer.
+// Authprod contract: SQL-only actions on the original entered unit's writer.
 library;
 
 import 'dart:async';

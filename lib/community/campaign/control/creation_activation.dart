@@ -1,4 +1,4 @@
-// optlink-4.9 CREATION-SCOPE §4 / §7 "CONTROL Dart": ACTIVATING → SQL activated
+// "CONTROL Dart": ACTIVATING → SQL activated
 // → external ACTIVATED → native first bind, with the original OWNER record
 // frozen across the first bind and released afterward.
 //
@@ -7,13 +7,13 @@
 // phase, never mints a binding ID, and never accepts a caller bool or a public
 // sourceEvidence summary as activation. The OWNER implementation of
 // [CreationActivationPort] is NOT in this tree yet (OWNER lane, release-blocking
-// gate: CREATION-SCOPE.md §7 "private native-port composition/activation lease
+// gate: .md "private native-port composition/activation lease
 // registration/release"). Until it exists no product path can obtain a
 // [FirstBindActivation].
 import 'control_v2_codec.dart';
 
 /// Native-held activation binding persisted in the record at ACTIVATING
-/// (§3 F4). Built only from the ORIGINAL native observation; Dart never
+/// Built only from the ORIGINAL native observation; Dart never
 /// synthesizes the candidate. Capability/session/checkId are per-attempt
 /// leases and are deliberately NOT part of it.
 sealed class CreationActivationBinding {
@@ -99,7 +99,7 @@ final class NeverBoundLedgerBinding extends CreationActivationBinding {
   };
 }
 
-/// External record phases (§3). Earlier phases are creation, not activation.
+/// External record phases. Earlier phases are creation, not activation.
 enum CreationRecordPhase {
   prepared,
   sqlPrepared,
@@ -129,7 +129,7 @@ final class CreationRecordObservation {
 }
 
 /// OWNER private port (implementation: OWNER lane only). [acquire] takes the
-/// original target/source guard for [logicalStore] bound to the 4.8 §3.2
+/// original target/source guard for [logicalStore] bound to the 4.8
 /// record lease named by [controlBootstrap]; it freezes source enrollment and
 /// record updates until [OwnerCreationGuard.release]. Unreadable, unknown,
 /// partial or foreign state throws; absence is never success.
@@ -140,7 +140,7 @@ abstract interface class CreationActivationPort {
   });
 }
 
-/// Every transition persists (fsync/read-back where §4 says so) and returns
+/// Every transition persists (fsync/read-back where says so) and returns
 /// the observation read back afterward. A transition that cannot be confirmed
 /// throws; it is never reported as done.
 abstract interface class OwnerCreationGuard {
@@ -175,7 +175,7 @@ final class FirstBindActivation {
 /// Orders activation and holds the OWNER freeze across the native first bind.
 /// [firstBind] runs at most once per call and only after both activations;
 /// its result/error is returned unchanged. The guard is released afterward in
-/// every case (§4 "release afterward").
+/// every case ("release afterward").
 Future<T> activateThenFirstBind<T>({
   required CreationActivationPort owner,
   required String logicalStore,

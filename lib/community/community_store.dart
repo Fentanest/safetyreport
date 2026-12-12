@@ -256,7 +256,6 @@ class CommunityStore {
 
   /// The creation-scope root this store was opened with (tests pass an explicit root; the product uses the
   /// platform's confirmed root, null here). The first bind reads this store's creation record under the same
-  /// root (D253).
   final String? creationScopeRoot;
 
   /// The DB file identity observed when this store was opened. It is the
@@ -367,10 +366,10 @@ class CommunityStore {
       final filePreExists = File(resolved).existsSync();
       if (!filePreExists) {
         // 부모 디렉터리를 먼저 만든다(실패는 typed). 그래도 부모가 없으면
-        // canonicalize가 거절한다 — 폴백 키 0 (P1-2).
+        // canonicalize가 거절한다 — 폴백 키 0.
         try {
           // 파일 쓰기 경계: 디렉터리 생성도 app_file_storage를 거친다. DB 부모는 private root가 아니라서
-          // DB 전용 입구로 만든다(OWNER 12회차 P1: Android 새 설치 첫 열기가 막히던 원인).
+          // DB 전용 입구로 만든다(OWNER: Android 새 설치 첫 열기가 막히던 원인).
           await DatabaseStorage.ensureDatabaseParent(resolved);
         } catch (e) {
           throw CreationScopeException(CreationScopeFailure.rootUnavailable, e);
@@ -388,9 +387,9 @@ class CommunityStore {
             throw StateError('원 생성 기록 없이 끊긴 발행을 이어하지 않았어요.');
           }
         }
-        // 원 생성 record 확보 (optlink-4.9 §3: PREPARED persist 뒤에 첫 파일).
-        // 실패하면 typed로 그대로 던진다(추정 생성 0). Opus open-path hunk에서
-        // 부르기로 한 호출을 OWNER 파일에서 이행한다(총괄 재배정).
+        // 원 생성 record 확보 (PREPARED persist 뒤에 첫 파일).
+        // 실패하면 typed로 그대로 던진다(추정 생성 0). open-path hunk에서
+        // 부르기로 한 호출을 OWNER 파일에서 이행한다.
         await CreationScope.ensureForOpen(resolved, scopeRoot: scopeRoot);
       }
       await _recoverInterruptedPublication(resolved, scopeRoot: scopeRoot);
@@ -517,7 +516,7 @@ class CommunityStore {
         record.stage != PublishPaths.stageFor(resolved)) {
       throw StateError('발행 기록의 대상이 이 파일이 아니어서 열지 않았어요.');
     }
-    // 원 생성 바인딩 (optlink-4.9): scope-era 저널(format2)은 record와 짝이어야
+    // 원 생성 바인딩: scope-era 저널(format2)은 record와 짝이어야
     // 이어한다. record가 없으면 fail-closed로 거절한다(추정 재개 0). legacy
     // format1 저널은 record 이전 시대의 것으로 기존 경로를 그대로 둔다.
     String? creationOp;
@@ -568,7 +567,7 @@ class CommunityStore {
   /// - record 없음·파손·외부·영수증 없음/v1/파손·불일치면
   ///   [ReceiptBindingMismatched](fail-closed, 재시도해도 같음).
   /// - 읽기 실패(잠김·IO·루트 미해결 등)면 [ReceiptBindingTransient]로
-  ///   원인을 보존한다 — 일시 실패를 "바인딩 없음"으로 합치지 않는다(P3).
+  ///   원인을 보존한다 — 일시 실패를 "바인딩 없음"으로 합치지 않는다.
   ///   던지지 않는다(열기는 _completeRecordPublication이 결과로 판단한다).
   Future<ReceiptBindingCheck> _verifyReceiptBinding(
     String resolved, {
@@ -577,7 +576,7 @@ class CommunityStore {
     // recordUnreadable: 슬롯 없음(legacy·unknown).
     // recordMalformed: 파손·필드 위조·영수증 없음/v1/파손/불일치.
     // recordForeign: 다른 저장소의 record.
-    // 읽기 실패(잠김·IO·루트 미해결)는 Transient으로 보존한다(P3).
+    // 읽기 실패(잠김·IO·루트 미해결)는 Transient으로 보존한다.
     try {
       final canonical = await CreationScopeRecord.canonicalize(resolved);
       final file = await CreationScopeRecord.fileFor(
@@ -673,7 +672,7 @@ class CommunityStore {
   ///
   /// receipt v2는 record가 있을 때만 민팅한다(없으면 legacy·unknown으로 두고
   /// 손대지 않는다 — 사후 부착 금지). UUID D와 receipt는 같은 genesis
-  /// 트랜잭션에서 함께 커밋한다(계약 §3).
+  /// 트랜잭션에서 함께 커밋한다(계약).
   Future<void> _migrate({
     required String resolved,
     required CommunityCreation creation,
@@ -719,7 +718,7 @@ class CommunityStore {
     });
     if (version == 1 && mintedV2) {
       // 이 열기에서 v2를 민팅했을 때만 record를 SQL_PREPARED로 전진시킨다.
-      // legacy(바인딩 없음)는 건드리지 않는다. 실패는 그대로 던진다(P2-3).
+      // legacy(바인딩 없음)는 건드리지 않는다. 실패는 그대로 던진다.
       await CreationScope.advanceRecordToSqlPrepared(
         resolved,
         scopeRoot: scopeRoot,

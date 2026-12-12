@@ -181,7 +181,7 @@ bool hasPendingSharedAccountChange(String? raw) {
 }
 
 /// Pin the committed denial and change receipt before ordinary sharing work.
-/// The receipt remains after successful D422 recovery, so its presence alone
+/// The receipt remains after successful recovery, so its presence alone
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
   const SharingWorkAdmission._(
@@ -200,7 +200,7 @@ final class SharingWorkAdmission {
   final RetainedWriterReconnect? retainedConsentRenewal;
   bool get closesAccountChangeHold => _sameAccount != null || _completed != null;
 
-  /// Ordinary sharing writers (no D422 ReconfirmationRecord) may advance a
+  /// Ordinary sharing writers (no ReconfirmationRecord) may advance a
   /// sealed capture origin's writer tuple after live server confirmation.
   bool get allowsOrdinaryWriterOriginAdvance =>
       !_requiresReconfirmedAccess || closesAccountChangeHold;
@@ -427,7 +427,7 @@ final class SharedScopeAssessment {
   /// Returns true only when `auth_authority` is stuck in `transitioning` from
   /// THIS exact personal account change's `officialScope` execution.
   ///
-  /// Native ledger safety (Opus C3 (a)):
+  /// Native ledger safety (C3 (a)):
   /// - `CampaignLedger.kt:561-568` binds `personal_destructive` permits to the
   ///   live `processEpoch`.
   /// - `auth_transition.dart:571-622` closes permit/barrier in `finally` on
@@ -457,7 +457,7 @@ final class SharedScopeAssessment {
     final ownerId = auth.ownerId;
     final loginInstance = auth.loginInstance;
     if (!_nonempty(ownerId) || !_nonempty(loginInstance)) return false;
-    // Exact canonical target_descriptor match (Neon condition 3).
+    // Exact canonical target_descriptor match (condition 3).
     final expectedDescriptor = AuthTransitionTarget.officialScope(
       ownerId!,
       loginInstance!,
@@ -817,7 +817,7 @@ final class SharedScopeReader {
 /// Shared presence evaluation plus the 4 mandatory pre-checks (preparation
 /// mismatch, `revoke_pending`, `ownerId` mismatch, `loginInstance` mismatch)
 /// shared between `SharedScopeReader._classify()` and
-/// `prepareLocalOfficialScopeChange()` (Neon condition 1).
+/// `prepareLocalOfficialScopeChange()` (condition 1).
 ({SharedScopeKind kind, String? reason}) _evaluateSharedPresence(
   _ExternalScope external,
   _SqlScope sql,

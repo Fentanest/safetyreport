@@ -1,9 +1,9 @@
-// optlink-4.9 CREATION-SCOPE §5 (D228/D244/D246, D265): adoption of a pre-4.9 community store that has no
+// adoption of a pre-4.9 community store that has no
 // creation record. The judgment (judgeLegacyAdoption) reads only ORIGINAL readings — native status.legacyRow,
 // the native 4-key intake from recoverControl observe, OWNER's 10 raw reads and F6 transfer evidence — and all
-// of them are read BEFORE any own adoption change (§5 "Keep original intake before own adoption changes"). An
+// of them are read BEFORE any own adoption change ("Keep original intake before own adoption changes"). An
 // accepted input goes to OWNER's recorder, which creates the FIRST record slot with the route's origin and the
-// SQL v2 adoption receipt and returns D (D246 keeps the incarnation; D228/D244 mint D with the receipt). The
+// SQL v2 adoption receipt and returns D (keeps the incarnation; mint D with the receipt). The
 // gateway then activates that record through the ordinary ActivationFirstBind path. Anything else is a typed
 // refusal: nothing is recorded, nothing is bound.
 //
@@ -43,9 +43,9 @@ abstract interface class LegacyTransferEvidenceSource {
 /// (legacy_empty_exception / legacy_never_bound_row_D244 / legacy_never_bound_incarnation_D246), bound to the
 /// intake digest of the original readings (legacyRow, native 4 keys, OWNER 10 keys + incarnation, F6 evidence)
 /// and the reported read set, plus the SQL v2 adoption receipt, and returns D (the record's dbUuid, written as
-/// meta.db_incarnation in the same transaction; D246 keeps [LegacyAdoptionAccepted.keptDbUuid]).
+/// meta.db_incarnation in the same transaction; keeps [LegacyAdoptionAccepted.keptDbUuid]).
 /// [legacyRow], [native], [owner] and [transfer] are exactly the values the judgment was made from (never
-/// re-read); E5 (D268): [legacyRow] is native's observation as given, `none` included.
+/// re-read); E5: [legacyRow] is native's observation as given, `none` included.
 abstract interface class LegacyAdoptionRecorder {
   Future<String> recordAdoption({
     required String logicalStore,
@@ -114,7 +114,7 @@ String legacyAdoptionRefusalReason(LegacyAdoptionJudgment judgment) =>
     };
 
 /// Judges the original readings and, only when accepted, records the adoption. Returns D for the first bind.
-/// [opening] is native's first answer for this store ([openNativeLedger], status → observe). E5 (D268): the
+/// [opening] is native's first answer for this store ([openNativeLedger], status → observe). E5: the
 /// never-bound condition is native's own current answer — an opened ledger without `boundDbUuid`, or the
 /// BootstrapRequired refusal with a plan awaiting the source — never a fingerprint proof read by Dart; native's
 /// legacy-row observation only labels the OWNER record origin.
@@ -134,7 +134,7 @@ Future<String> adoptLegacyStore({
     case NativeLedgerOpened(:final status):
       final row = NativeLegacyRow.fromNativeStatus(status);
       if (status['boundDbUuid'] != null) {
-        // A bound ledger is R1 ExistingVerified, never a legacy adoption.
+        // A bound ledger is ExistingVerified, never a legacy adoption.
         throw const CreationActivationRefused('native_already_bound');
       }
       legacyRow = row;
@@ -148,7 +148,7 @@ Future<String> adoptLegacyStore({
           ? NativeLegacyRow.v275NeverBound
           : NativeLegacyRow.none;
     case NativeControlRecoveryRequired():
-      // A damaged control-only family keeps its bound continuity: it is never a legacy adoption (D221 §2.3).
+      // A damaged control-only family keeps its bound continuity: it is never a legacy adoption.
       throw const CreationActivationRefused('legacy_recovery_control_only');
   }
   // Every reading is taken before any own adoption change.
@@ -238,13 +238,13 @@ Future<String> adoptLegacyStore({
   );
   final kept = judgment.keptDbUuid;
   if (kept != null && d != kept) {
-    // D246 keeps D; a recorder that returns another UUID did not record this adoption.
+    // Keeps D; a recorder that returns another UUID did not record this adoption.
     throw const CreationActivationRefused('creation_db_mismatch');
   }
   return d;
 }
 
-/// The first native observation of a store (Kotlin D265 table, gateway order status → observe).
+/// The first native observation of a store (Kotlin table, gateway order status → observe).
 sealed class NativeOpening {
   const NativeOpening();
 }
@@ -264,7 +264,7 @@ final class NativeAdoptionRequired extends NativeOpening {
   final ControlRecoveryReply observation;
 }
 
-/// D221 (RECOVERY-PLAN v2 §1.1, §7.5): native refused ordinary use with BootstrapRequired because the control
+/// Native refused ordinary use with BootstrapRequired because the control
 /// family is damaged but its continuity row is readable (control-only). [observation] is the observe reply
 /// whose plan has origin `verified_control_only`; only the Dart private source may answer it, never the
 /// legacy adoption judgment.
@@ -278,8 +278,8 @@ final class NativeControlRecoveryRequired extends NativeOpening {
   final ControlRecoveryReply observation;
 }
 
-/// The opening for a recovering observation, by the plan's native origin (D221 §2.3 router):
-/// `legacy_empty_exception_D228` and `none` (the D228 empty family before its first source) stay the legacy
+/// The opening for a recovering observation, by the plan's native origin (router):
+/// `legacy_empty_exception_D228` and `none` (the empty family before its first source) stay the legacy
 /// adoption exactly as before; `verified_control_only` goes to the control-only source; an origin no Android
 /// Dart workflow answers (`original_creation`, `deferred_ios`) is a typed refusal — nothing is judged, recorded
 /// or notified. A non-recovering observation after BootstrapRequired is a protocol error.
@@ -315,7 +315,7 @@ Future<NativeOpening> openNativeLedger(ControlV2Transport transport) async {
 }
 
 /// [NativeLegacyIntakeSource] from the original native observation: recoverControl observe after status
-/// (native returns the immutable first-open audit, Kotlin D265 lane). No original inspection is a typed refusal,
+/// (native returns the immutable first-open audit, Kotlin lane). No original inspection is a typed refusal,
 /// never absence.
 final class ObservedNativeLegacyIntake implements NativeLegacyIntakeSource {
   const ObservedNativeLegacyIntake(this._transport);
@@ -328,7 +328,7 @@ final class ObservedNativeLegacyIntake implements NativeLegacyIntakeSource {
       ));
 }
 
-/// Native approval of a recorded adoption (E8, D271): sourceVerified(eligible_input) while native awaits the
+/// Native approval of a recorded adoption (E8): sourceVerified(eligible_input) while native awaits the
 /// source, then pendingResolved(published). A resumed plan already past the source step continues with
 /// pendingResolved. Native verifies every value; anything but recovered/approved is not an approval.
 Future<void> approveLegacyAdoption({
@@ -410,10 +410,10 @@ Future<void> adoptUnrecordedStore({
 }
 
 /// Native refused ordinary status with BootstrapRequired: a never-bound legacy family waits for adoption
-/// approval (Kotlin D265 table). The store is adopted if it is not recorded yet, then the recorded adoption is
+/// approval (Kotlin table). The store is adopted if it is not recorded yet, then the recorded adoption is
 /// approved (sourceVerified → pendingResolved(published), E8). Native then opens ordinary use, and the ordinary
 /// bootstrap activates the record and makes the first bind. [observation] is the observe reply the caller
-/// already routed with [nativeOpeningForObservation] (D221 §2.3); without it this observes once itself.
+/// already routed with [nativeOpeningForObservation]; without it this observes once itself.
 Future<void> approveHeldLegacyStore({
   ControlRecoveryReply? observation,
   required ControlV2Transport transport,
@@ -433,7 +433,7 @@ Future<void> approveHeldLegacyStore({
     observation ?? await transport.observeRecovery(),
   );
   if (opening is! NativeAdoptionRequired) {
-    // D221 §2.3: the caller routes a control-only plan to its source; it never reaches the adoption.
+    // The caller routes a control-only plan to its source; it never reaches the adoption.
     throw const CreationActivationRefused('legacy_recovery_control_only');
   }
   await _finishGuardedPublication(recorder, logicalStore, owner, transfer);

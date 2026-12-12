@@ -1,4 +1,4 @@
-/// The one adapter every non-V3 caller uses to reach the network (D100): cloud
+/// The one adapter every non-V3 caller uses to reach the network: cloud
 /// admission (cooldown / probe lease) -> [OwnershipEgress.prepareAttempt] ->
 /// fenced synchronous submit -> cloud observation of the ALREADY submitted
 /// response. The raw client is only ever handed to [OwnershipEgress]; callers
@@ -70,7 +70,7 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     );
     submission = await egress.submit(packet, prepared);
   } catch (_) {
-    // Refused before the raw submission: return the admission (EM-P2-J).
+    // Refused before the raw submission: return the admission.
     if (cloud != null && pass != null) await cloud.abandon(pass);
     rethrow;
   }
@@ -88,7 +88,7 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
   return cloud.complete(pass, probe, () => submission.response);
 }
 
-/// The slice budget of the enclosing `prepareAttempt` (EM-P2-H): token/auth
+/// The slice budget of the enclosing `prepareAttempt`: token/auth
 /// HTTP that a token provider performs while a request is being prepared runs
 /// in a zone that carries it, so it counts against the same wire total.
 SendBudget? _zoneBudget() {
@@ -111,8 +111,8 @@ Future<http.Response> sendViaEgress({
   void Function()? onSubmitted,
 
   /// Receives the ACTUAL in-flight request Future (no [timeout] applied): a
-  /// logical timeout must not make the caller forget the real wire read (D77
-  /// actual-completion tracking). The returned Future is the timed view of it.
+  /// logical timeout must not make the caller forget the real wire read
+  /// (actual-completion tracking). The returned Future is the timed view of it.
   void Function(Future<http.Response> actual)? onActual,
 }) {
   final result = Completer<http.Response>();

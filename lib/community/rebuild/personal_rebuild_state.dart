@@ -5,7 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../capture/canonical_json.dart';
 import '../community_store.dart' show newUuidV4;
 
-/// 다시 불러오기 상태의 개인 DB 저장 계약 (`contracts/community-ingest/rebuild.md` 「개인 상태」, D520·이슈 152).
+/// 다시 불러오기 상태의 개인 DB 저장 계약 (`contracts/community-ingest/rebuild.md` 「개인 상태」).
 ///
 /// 상태(확인·run 머리·항목·증거·누락 제안·면제 표시)는 개인 DB `sync_meta(key PRIMARY KEY, value)` 의
 /// **버전 붙은 행**으로 둔다. 스키마 19는 그대로고 새 표는 없다. 공유 `community.db` 가 다시 만들어져도

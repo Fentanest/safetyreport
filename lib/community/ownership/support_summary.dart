@@ -258,7 +258,7 @@ final class OwnershipSupportResponse {
   }
 }
 
-/// D80 measures the actual encoded query value, not UTF-16 JSON length. This
+/// Measures the actual encoded query value, not UTF-16 JSON length. This
 /// helper also covers the 7000/7001 boundary independently of today's smaller DTO.
 bool ownershipSummaryFitsQuery(
   String encoded, {

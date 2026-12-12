@@ -83,7 +83,7 @@ class ShareFullSyncJobs {
     // job while a sync owns the personal admission (the writer move wakes the
     // recovery path right before this start). Joining it writes nothing, so it
     // must not need a second admission — that admission belongs to the very
-    // D206 run this job feeds.
+    // Run this job feeds.
     final existing = await read(scope);
     if (existing != null) {
       if (reason == ShareUploadStartReason.recoverConfirmedStart &&

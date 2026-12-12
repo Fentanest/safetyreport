@@ -1,4 +1,4 @@
-// D539 Part 2A: recapture the current personal data as a new saved journal
+// Part 2A: recapture the current personal data as a new saved journal
 // revision without writing the personal database.
 //
 // The upload loop and the foreground photo/rating paths share this module:
@@ -512,7 +512,7 @@ Future<int> resyncRawObservationMismatches({
       final priorAttempts = (retry['recapture_attempts'] as int?) ?? 0;
       final original = _decodeRawEvent(row['raw_event_json']);
       final isCompact = original?['compact'] == true;
-      // D528·D542: 2.7.19 가 `ineligible_verified: true` 로 봉인한 행도 1C 에서는
+      // 2.7.19 가 `ineligible_verified: true` 로 봉인한 행도 1C 에서는
       // 깨어나 비완료 백업을 만든다. 원문·보충이 그대로여도 한 번은 새 revision 을
       // 강제해 봉인 판정을 지운다(봉인 여부로 force 를 끄지 않는다).
       final forceRecapture = priorReason == unverifiedIneligibleReason;
@@ -631,7 +631,7 @@ Future<int> resyncRawObservationMismatches({
           photoFirstCapture: baseRow['사진_첫촬영'] as String?,
           photoLastCapture: baseRow['사진_끝촬영'] as String?,
         );
-        // D528·D542: 비완료 신고도 백업 대상이다. 여기서 eligible 을 보고
+        // 비완료 신고도 백업 대상이다. 여기서 eligible 을 보고
         // 일찍 보류하지 않고 capture(backupAllStatuses: true)로 백업 이벤트를 만든다.
         late final CaptureResult result;
         try {

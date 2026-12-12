@@ -56,7 +56,7 @@ extension PendingAccountChangeReader on OwnerLegacyIntakeReader {
   }
 
   /// Existing files only. This observation neither binds a login nor selects
-  /// a deletion target. The retained D422 key wins even if it cannot be read.
+  /// a deletion target. The retained key wins even if it cannot be read.
   Future<PendingAccountChangeIntake?> readPendingAccountChange({
     required String shared,
     required String personalPath,

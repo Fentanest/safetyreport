@@ -1,26 +1,24 @@
-// optlink-4.9 CREATION-SCOPE §5 D228/D244/D246 OWNER adoption recorder (F).
+// OWNER adoption recorder (F).
 //
-// 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `LegacyAdoptionRecorder`
-// 포트를 넓힌다(R2, 수리안 가): 판정(`accepted`)과 함께 게이트웨이가
+// `legacy_adoption_gateway.dart`의 `LegacyAdoptionRecorder`
+// 포트를 넓힌다: 판정(`accepted`)과 함께 게이트웨이가
 // `judgeLegacyAdoption`에 넘긴 바로 그 원 판독값(legacyRow·native 4키·OWNER
 // 10키+incarnation·F6 증거)을 받는다:
 // `Future<String> recordAdoption({required String logicalStore,
 // required LegacyAdoptionAccepted accepted, required NativeLegacyRow legacyRow,
 // required NativeRecoveryIntake native, required OwnerLegacyIntake owner,
 // required LegacyTransferEvidence transfer})`.
-// 통합 병합 때 포트 시그니처를 이 4인자로 넓히고 `implements`를 붙였다.
 //
 // recorder는 intake를 다시 읽지 않는다(Q3: 민팅된 값을 present로 읽지 않게
 // 읽기 시점을 API로 분명히 — 판독은 `OwnerLegacyIntakeReader`
 // (legacy_adoption_intake.dart)가 한 번만 하고, recorder는 받은 원 판독값으로
 // intake digest를 계산하며 트랜잭션 안에서 incarnation 유무/일치만 단언한다).
 //
-// 만드는 것(§5 F3, :205–207):
 // - 그 논리 store의 첫 record 슬롯(origin=route origin,
-//   creationOperationId=adoptionOperationId, D; D246은 keptDbUuid 유지).
+//   creationOperationId=adoptionOperationId, D; 그 경로는 keptDbUuid 유지).
 // - SQL v2 입양 영수증(phase PREPARED) + 같은 트랜잭션 meta.db_incarnation=D
-//   (계약 §3·a980d4f8 genesis 규칙).
-// - record를 PUBLISHED까지 maturation시킨 뒤 D를 돌려준다. 그 뒤 통합의
+//   (계약 genesis 규칙).
+// - record를 PUBLISHED까지 maturation시킨 뒤 D를 돌려준다. 그 뒤
 //   ActivationFirstBind가 ACTIVATING → SQL activated → ACTIVATED → 첫 bind를
 //   간다(계약 순서 준수 + port가 받는 phase).
 // bind는 부르지 않는다. record 슬롯 하나가 멱등키다: 어느 단계에서 끊겨도
@@ -55,7 +53,7 @@ import '../../creation_scope.dart';
 import '../../creation_scope_record.dart';
 import '../../installation_identity_port.dart';
 
-/// 입양 record에 묶는 intake digest의 입력 직렬화(§5 "bound to the intake
+/// 입양 record에 묶는 intake digest의 입력 직렬화("bound to the intake
 /// digest instead of preOpenInventory").
 ///
 /// 게이트웨이가 `judgeLegacyAdoption`에 넘긴 바로 그 원 판독값과 판정이 보고한
@@ -162,7 +160,7 @@ String legacyAdoptionIntakeDigest({
 
 enum D370AliasCheckpoint { prepared, sqlCommitted, sqlPrepared, published }
 
-/// `LegacyAdoptionRecorder` 포트(통합 902f9bfd)의 OWNER 구현.
+/// `LegacyAdoptionRecorder` 포트의 OWNER 구현.
 final class FileLegacyAdoptionRecorder
     implements
         LegacyAdoptionRecorder,
@@ -184,8 +182,8 @@ final class FileLegacyAdoptionRecorder
   final Future<InstallationIdentityRead> Function()? installPort;
 
   /// 입양 경계의 설치 ID(계약 F2: 없으면 native가 할당, 있으면 재사용). 기본은 네이티브 port.
-  /// D270: Present가 아니면 입양하지 않는다(creation_unreadable) — 판독 실패를 부재(null)로 낮추지 않는다.
-  /// 이 ID가 승인 증거의 creationScopeId다(CREATION-SCOPE :64·:163).
+  /// Present가 아니면 입양하지 않는다(creation_unreadable) — 판독 실패를 부재(null)로 낮추지 않는다.
+  /// 이 ID가 승인 증거의 creationScopeId다(163).
   final Future<InstallationIdentityRead> Function()? ensureInstallPort;
 
   /// 입양을 기록하고 D를 돌려준다. [legacyRow]·[native]·[owner]·[transfer]는
@@ -199,8 +197,8 @@ final class FileLegacyAdoptionRecorder
   ///   route 불일치 재개, recorder 단계에서 ACTIVATING/ACTIVATED 목격(게이트웨이 몫).
   /// - `creation_receipt_legacy`: v1 영수증(입양 0).
   /// - `creation_binding_mismatch`: 원 판독값이 [accepted]를 만들지 않음,
-  ///   재개 때 intake digest 불일치, record 없는 v2 영수증, op/D 불일치, D246
-  ///   기록 D와 kept 불일치, D228/D244에서 민팅된 incarnation 목격(순서 위반).
+  ///   재개 때 intake digest 불일치, record 없는 v2 영수증, op/D 불일치,
+  ///   기록 D와 kept 불일치, 다른 경로에서 민팅된 incarnation 목격(순서 위반).
   /// - `creation_malformed`: 발행 잔재(journal/tmp/stage), 알 수 없는 별칭,
   ///   파손된 record·영수증.
   /// - `creation_foreign`: 다른 저장소 record, 설치 ID가 바뀐 재개.
@@ -825,7 +823,7 @@ final class FileLegacyAdoptionRecorder
     if (keptDbUuid != null && record.dbUuid != keptDbUuid) {
       throw const CreationActivationRefused('creation_db_mismatch');
     }
-    // 같은 관측으로 판정된 입양의 재개인지 intake digest로 대조한다(§5 intake
+    // 같은 관측으로 판정된 입양의 재개인지 intake digest로 대조한다(intake
     // 묶음). 다른 원 판독값으로 판정된 입양은 이 슬롯을 이어 쓰지 않는다.
     if (record.intakeDigest != intakeDigest &&
         (record.aliasReceiptDigest != null ||
@@ -843,7 +841,7 @@ final class FileLegacyAdoptionRecorder
       throw const CreationActivationRefused('creation_malformed');
     }
     await _verifyHold(hold);
-    // F1: record의 install과 현재 install이 다르면 다른 설치다. 판독 실패는 거절(D270), 부재는 ID를 잃은 것.
+    // F1: record의 install과 현재 install이 다르면 다른 설치다. 판독 실패는 거절, 부재는 ID를 잃은 것.
     final install = await _readInstall();
     if (record.installationId != null &&
         record.installationId!.isNotEmpty &&
@@ -1011,7 +1009,7 @@ final class FileLegacyAdoptionRecorder
   }
 
   /// SQL v2 입양 영수증 + db_incarnation을 같은 트랜잭션에 쓴다(genesis 규칙).
-  /// D246은 기존 incarnation을 유지(다르면 mismatch), D228/D244는 없으면 삽입·
+  /// 그 경로는 기존 incarnation을 유지(다르면 mismatch), 다른 경로는 없으면 삽입·
   /// 있으면 순서 위반으로 거절한다.
   Future<void> _writeAdoptionReceiptTx({
     required String canonical,
@@ -1046,13 +1044,13 @@ final class FileLegacyAdoptionRecorder
           throw const CreationActivationRefused('creation_unreadable');
         }
         if (keptDbUuid != null) {
-          // D246: intake가 본 incarnation이 그대로 있어야 한다.
+          // Intake가 본 incarnation이 그대로 있어야 한다.
           if (incarnation.isEmpty ||
               incarnation.single['value'] != keptDbUuid) {
             throw const CreationActivationRefused('creation_db_mismatch');
           }
         } else {
-          // D228/D244: intake 뒤에 민팅된 값이 있으면 순서 위반이다.
+          // Intake 뒤에 민팅된 값이 있으면 순서 위반이다.
           if (incarnation.isNotEmpty) {
             throw const CreationActivationRefused('creation_db_mismatch');
           }

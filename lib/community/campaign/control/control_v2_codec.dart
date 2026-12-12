@@ -248,7 +248,7 @@ final class ControlV2Contract {
     }
   }
 
-  /// D240: `purpose` is in the signed ct2 core only when present, so an
+  /// `purpose` is in the signed ct2 core only when present, so an
   /// unlabelled ticket keeps its existing canonical bytes.
   Map<String, Object?> ticketCore(Map ticket) => {
     for (final key in (schema['x-rules'] as Map)['ticketSigningTuple'] as List)
@@ -257,7 +257,7 @@ final class ControlV2Contract {
   };
 
   /// Methods a `purpose:"bootstrap"` ticket may stage (contract ticketPurpose).
-  /// A contract without the D240 rule has no bootstrap label to request.
+  /// A contract without the rule has no bootstrap label to request.
   late final Set<String> bootstrapPurposeMethods = () {
     final rule = (schema['x-engineOrphan'] as Map?)?['ticketPurpose'];
     if (rule is! Map || rule['signedCoreOnlyWhenPresent'] != true) {

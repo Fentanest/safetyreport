@@ -1,11 +1,10 @@
-// D274 "공유 새로 시작" — 덩어리 사이 인터페이스 I0-6(설계 `.team/reports/D274-RESTART-DESIGN-v4.md`
-// v4.2 §5.2). R2(판정·확인 기록·시작 단계)가 만들고 F1·F2(화면)가 그린다. 여기에는 값만 있고
-// 판정·입출력은 없다. 화면 문구는 D306 승인 글을 화면 쪽이 글자 그대로 쓴다(이 파일에 문구 0).
+// "공유 새로 시작" — 덩어리 사이 인터페이스. (판정·확인 기록·시작 단계)가 만들고 F1·F2(화면)가 그린다. 여기에는 값만 있고
+// 판정·입출력은 없다. 화면 문구는 승인 글을 화면 쪽이 글자 그대로 쓴다(이 파일에 문구 0).
 //
 // wire 문자열은 OWNER 채널 응답(I0-4)·확인 기록(I0-1)·닫힌 이유 목록(I0-3)과 같다. 모르는 값은
 // [fromWire]가 `null`을 돌려주고, 부르는 쪽이 형식 위반으로 다룬다(조용히 다른 값으로 바꾸지 않는다).
 
-/// 재시작 대상 판정 값(설계 §1.2). 이 다섯만 제안·확인 기록에 쓰인다.
+/// 재시작 대상 판정 값(설계). 이 다섯만 제안·확인 기록에 쓰인다.
 enum SharingRestartVerdict {
   /// control 행 `resetState=InProgress`, 교체 대상 없음 — 돌아갈 경로가 없다.
   resetWithoutWorkflow('reset_without_workflow'),
@@ -13,10 +12,10 @@ enum SharingRestartVerdict {
   /// 보조 손상인데 공유 저장소와 묶인 기록(bound)이 없다.
   unboundDamage('unbound_damage'),
 
-  /// 복구를 마친 뒤 제어 기록이 다시 손상됐다(D303).
+  /// 복구를 마친 뒤 제어 기록이 다시 손상됐다.
   damagedAfterRecovery('damaged_after_recovery'),
 
-  /// 제어 행이 실제로 틀렸거나 main 없이 짝 파일만 있다(D305). I/O 실패·읽는 중 바뀜은 아니다.
+  /// 제어 행이 실제로 틀렸거나 main 없이 짝 파일만 있다. I/O 실패·읽는 중 바뀜은 아니다.
   controlRowUnreadable('control_row_unreadable'),
 
   /// 복구 계획이 독립 기록 확인에서 원천 **내용** 사실로 멈췄다(v4.2, 결정 6).
@@ -62,7 +61,7 @@ enum SharingRestartSourceReason {
 }
 
 /// 제안하지 않거나 적용하지 않은 이유(I0-3 닫힌 목록 전부). native 판정 port의 `not_eligible`·
-/// `unreadable` 이유와 Dart 쪽 조건(설계 §1.3)의 이유, 재판정에서 원천 이유가 바뀐 경우를 담는다.
+/// `unreadable` 이유와 Dart 쪽 조건(설계)의 이유, 재판정에서 원천 이유가 바뀐 경우를 담는다.
 enum SharingRestartRefusal {
   // native `not_eligible`
   healthy('healthy'),
@@ -72,13 +71,13 @@ enum SharingRestartRefusal {
   unsupportedSchema('unsupported_schema'),
   legacyAdoptionInProgress('legacy_adoption_in_progress'),
 
-  /// 보조 손상(probe CONTROL_ONLY)·bound 있음인데 아직 계획이 없다 — 첫 observe가 계획을 세운다(R1 빈칸 결정 A①).
+  /// 보조 손상(probe CONTROL_ONLY)·bound 있음인데 아직 계획이 없다 — 첫 observe가 계획을 세운다(빈칸 결정 A①).
   recoveryPending('recovery_pending'),
 
   /// 주인 없는 제어 DB 보관 이동(OWNER manifest needs_recovery·needs_manifest_recovery, 결함 쪽, 결정 D).
   archiveOrphan('archive_orphan'),
 
-  /// 제어 family·journal이 없는데 이력은 있다(결정 A③, 사용자 결정 D320: 2.7.6에서 대상 아님).
+  /// 제어 family·journal이 없는데 이력은 있다(결정 A③, 사용자 결정: 2.7.6에서 대상 아님).
   controlFamilyLost('control_family_lost'),
   // native `unreadable`
   journalUnreadable('journal_unreadable'),
@@ -117,7 +116,7 @@ enum SharingRestartRefusal {
   }
 }
 
-/// 멈춘 공유 화면에서 "공유 새로 시작"을 보일지에 대한 R2 판정 결과.
+/// 멈춘 공유 화면에서 "공유 새로 시작"을 보일지에 대한 판정 결과.
 sealed class SharingRestartOffer {
   const SharingRestartOffer();
 }
@@ -141,12 +140,12 @@ final class RestartOfferUnknown extends SharingRestartOffer {
   final SharingRestartRefusal reason;
 }
 
-/// 공유 저장소에 삭제 대기가 있다. 기존 다시 요청 흐름으로 삭제를 먼저 끝낸 뒤 제안한다(총괄 결정 1).
+/// 공유 저장소에 삭제 대기가 있다. 기존 다시 요청 흐름으로 삭제를 먼저 끝낸 뒤 제안한다.
 final class RestartNeedsDeletionFirst extends SharingRestartOffer {
   const RestartNeedsDeletionFirst();
 }
 
-/// 카카오 연결 끊김이 확인됐다. 공유 끔과 1회 안내(D290·D296)를 먼저 한다.
+/// 카카오 연결 끊김이 확인됐다. 공유 끔과 1회 안내를 먼저 한다.
 final class RestartNeedsUnlinkHandling extends SharingRestartOffer {
   const RestartNeedsUnlinkHandling();
 }
@@ -192,19 +191,19 @@ final class SharingSetupRestartOffer {
   int get hashCode => Object.hash(sourceRef, unboundReason);
 }
 
-/// 화면이 그리는 공유 새로 시작 상태(FLOW). R2가 정하고 F2가 그린다. 정상으로 돌아간 경우
+/// 화면이 그리는 공유 새로 시작 상태(FLOW). 가 정하고 F2가 그린다. 정상으로 돌아간 경우
 /// (`now_healthy`)는 상태를 만들지 않는다 — 공유가 평소대로 돈다.
 sealed class CommunityRestartState {
   const CommunityRestartState();
 }
 
-/// 안내 + [공유 새로 시작] 버튼(D306 문구 1·2). 확인 창은 문구 3.
+/// 안내 + [공유 새로 시작] 버튼(문구 1·2). 확인 창은 문구 3.
 final class CommunityRestartOffered extends CommunityRestartState {
   const CommunityRestartOffered(this.verdict);
   final SharingRestartVerdict verdict;
 }
 
-/// 확인을 기록했다. 다음 시작에 적용된다(D306 문구 4). 이 프로세스에서는 아무것도 옮기지 않았다.
+/// 확인을 기록했다. 다음 시작에 적용된다(문구 4). 이 프로세스에서는 아무것도 옮기지 않았다.
 final class CommunityRestartPendingRelaunch extends CommunityRestartState {
   const CommunityRestartPendingRelaunch();
 }
@@ -215,24 +214,24 @@ final class CommunityRestartNotApplied extends CommunityRestartState {
   final SharingRestartRefusal reason;
 }
 
-/// 확인 기록을 읽지 못했다. 공유는 닫히고, 버그 제보 안내에 머문다(D273 둘째 문구, 총괄 결정 5).
+/// 확인 기록을 읽지 못했다. 공유는 닫히고, 버그 제보 안내에 머문다(둘째 문구).
 /// 개인 기능은 막지 않는다.
 final class CommunityRestartRequestUnreadable extends CommunityRestartState {
   const CommunityRestartRequestUnreadable();
 }
 
-/// 확인 기록을 쓰지 못했다(확인되지 않음). 승인된 D273 둘째 문구로 보인다 — 실패를 삼키지 않는다.
+/// 확인 기록을 쓰지 못했다(확인되지 않음). 승인된 둘째 문구로 보인다 — 실패를 삼키지 않는다.
 final class CommunityRestartConfirmFailed extends CommunityRestartState {
   const CommunityRestartConfirmFailed();
 }
 
 /// 시작 단계가 두 번 이상 연속으로 끝나지 못했다(또는 그 횟수를 기록하지 못했다). "다시 열어 주세요"는 이미 틀린
-/// 약속이라 승인된 D273 둘째 문구로 보인다(R2 수리 1회차). 확인 기록은 `requested`로 남아 다음 시작이 계속 다시 한다.
+/// 약속이라 승인된 둘째 문구로 보인다. 확인 기록은 `requested`로 남아 다음 시작이 계속 다시 한다.
 final class CommunityRestartRepeatedFailure extends CommunityRestartState {
   const CommunityRestartRepeatedFailure();
 }
 
-/// 삭제 요청을 먼저 끝내라는 안내(총괄 결정 1). 문구는 총괄이 정한다(설계 §6.1 끝).
+/// 삭제 요청을 먼저 끝내라는 안내.
 final class CommunityRestartDeletionFirst extends CommunityRestartState {
   const CommunityRestartDeletionFirst();
 }

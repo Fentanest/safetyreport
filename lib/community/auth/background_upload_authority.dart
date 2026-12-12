@@ -385,7 +385,7 @@ final class BackgroundUploadAuthority {
     'creation_binding_mismatch',
   };
 
-  /// R1 ExistingVerified: a pre-receipt file with no creation record may still
+  /// ExistingVerified: a pre-receipt file with no creation record may still
   /// upload, but only after the SQL receipt and the file itself prove that no
   /// later (record-backed) generation lost its external record.
   Future<void> _verifyR1Absent(

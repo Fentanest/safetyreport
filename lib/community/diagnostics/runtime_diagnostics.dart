@@ -299,10 +299,10 @@ enum ReconfirmationQueueReason {
   orphan('queue_orphan'),
 
   /// A row the current writer can still send (live state, clear block) belongs
-  /// to another writer tuple (P1).
+  /// to another writer tuple.
   sendableForeign('queue_sendable_foreign'),
 
-  /// An unsent outbox row is not explained by this installation's lineage (P2).
+  /// An unsent outbox row is not explained by this installation's lineage.
   outboxUnattributed('queue_outbox_unattributed'),
 
   /// An outbox row names a local dataset that is not in `dataset_history`.
@@ -562,7 +562,7 @@ class RuntimeDiagnostics {
 
   static const _units = {'U-M2', 'U-N', 'U-R', 'U-C.recv', 'U-C.local', 'U-G'};
 
-  /// D124 caller tags: which code path opened a driver/unit. `slice` = the campaign slice runner,
+  /// Caller tags: which code path opened a driver/unit. `slice` = the campaign slice runner,
   /// `auth_business` = an app business operation entering through [M1fAuthBusinessUnits] (named U-C.local /
   /// U-M2 as well). Without them both paths log the same unit names (U2 S20: ~143 U-C.local/min, unattributable).
   static const _callers = {'slice', 'auth_business', 'worker', 'other'};
@@ -664,10 +664,10 @@ class RuntimeDiagnostics {
     'native_Unavailable',
   };
 
-  // D221 control-only recovery (auth_control_adapters.dart ControlRecoveryInstallationWait): a recovery that is
+  // Control-only recovery (auth_control_adapters.dart ControlRecoveryInstallationWait): a recovery that is
   // legitimately not finished yet (the original obligation or native still waits) is an expected delay. A
   // refused/unverifiable original (`control_recovery_unverified`) stays an error: it does not resolve by itself,
-  // happens once per app start (each start re-validates), and needs a bug report or the D274 path.
+  // happens once per app start (each start re-validates), and needs a bug report or the path.
   static const _recoveryInstallWaits = {'control_recovery_waiting'};
 
   // A confirmed "sharing not selected" is the user's own state, not a wiring
@@ -688,7 +688,7 @@ class RuntimeDiagnostics {
     'supplement_recapture',
     'recapture_skipped_rebuild_blocked',
     ..._nativeInstallWaits,
-    // D290 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
+    // 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
     'kakao_unlink_token',
     'kakao_unlink_connection',
     'kakao_unlink_apply',
@@ -762,11 +762,11 @@ class RuntimeDiagnostics {
     'install_join',
     'transition_provider_unavailable',
     'store_unavailable',
-    // 공용 저장소·보류 작업·원문 보충·개인 저장 표시의 실패(원인 수리 검수 3회차 P3).
+    // 공용 저장소·보류 작업·원문 보충·개인 저장 표시의 실패(원인 수리).
     'community_db_open_failed',
     // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
     'community_transfer_quarantine_pending',
-    // D274 §2.3·§2.4 보탬 ①: 공유 새로 시작 단계가 끝나지 못함(확인 기록 판독 실패·claim 거절·그 밖).
+    // 보탬 ①: 공유 새로 시작 단계가 끝나지 못함(확인 기록 판독 실패·claim 거절·그 밖).
     'sharing_restart_request_unreadable',
     'sharing_restart_claim_refused',
     'sharing_restart_step_failed',
@@ -820,7 +820,7 @@ class RuntimeDiagnostics {
     'owner_change_admission_scope_changed',
     'owner_change_recovery_checkpoint_changed',
     'owner_change_recovery_confirmation_required',
-    // CREATION-SCOPE §4 첫 bind 거절 사유(D253 정렬: ActivationFirstBind·reader·port·activateThenFirstBind 공통).
+    // 첫 bind 거절 사유(정렬: ActivationFirstBind·reader·port·activateThenFirstBind 공통).
     'creation_absent',
     'creation_unreadable',
     'creation_malformed',
@@ -830,7 +830,7 @@ class RuntimeDiagnostics {
     'creation_receipt_legacy',
     'creation_binding_mismatch',
     'creation_db_mismatch',
-    // 백그라운드 워커의 원 생성 판독(R1 ExistingVerified 포함) 결과.
+    // 백그라운드 워커의 원 생성 판독(ExistingVerified 포함) 결과.
     'creation_present',
     'creation_receipt_v2_without_record',
     'creation_file_identity_mismatch',
@@ -848,7 +848,7 @@ class RuntimeDiagnostics {
     'sql_activation_unconfirmed',
     'native_already_bound',
     'native_bound_other_db',
-    // CREATION-SCOPE §5 legacy adoption gateway 거절 사유(D265, legacyAdoptionRefusalReason).
+    // Legacy adoption gateway 거절 사유(legacyAdoptionRefusalReason).
     'legacy_transferred',
     'legacy_transfer_unresolved',
     'legacy_transfer_not_transferred',
@@ -867,7 +867,7 @@ class RuntimeDiagnostics {
     'legacy_input_quarantine',
     'legacy_native_intake_unavailable',
     'legacy_recovery_out_of_phase',
-    // D221 control-only recovery routing and refusals (closed set; the detailed refusal reason stays in the
+    // Control-only recovery routing and refusals (closed set; the detailed refusal reason stays in the
     // typed outcome, never a free value here).
     'legacy_recovery_control_only',
     'recovery_origin_unsupported',
@@ -1674,7 +1674,7 @@ class RuntimeDiagnostics {
   @visibleForTesting
   static void resetAdmissionTicketsForTest() => _admissionTicketSequence = 0;
 
-  /// One admission ticket lifecycle record (issue 100). Closed enums only: the
+  /// One admission ticket lifecycle record. Closed enums only: the
   /// lease owner, pid/uuid, account and any free text never enter the record.
   /// A sink failure is isolated from the acquisition/release control flow.
   static void admissionTicket(

@@ -1,11 +1,11 @@
-// D221 (K1 회신 2, RECOVERY-QA :59 "Source must actually durably store it first", :61-67 "A new OS process
+// "Source must actually durably store it first", "A new OS process
 // validates the actual retained original … and expected current transition"): the source's durable record of
 // the RecoveryProgram it is about to notify. It is written BEFORE sourceVerified, so a new OS process — whose
 // observe reports awaiting_source again while native's journal already holds the applied program — continues
 // with the SAME program after checking that the current auth records are that program or its expected
 // completion. Native refuses a different program with fault/pending_inconsistent.
 //
-// One slot per community store under the creation-scope no-backup root (the D228 record's root), named by the
+// One slot per community store under the creation-scope no-backup root (the record's root), named by the
 // same canonical-store key. Written through the OWNER private-file module (atomic replace). The record is the
 // program's description only; it grants nothing. Unreadable/malformed is a typed failure, never absence.
 import 'dart:convert';

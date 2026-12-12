@@ -39,9 +39,9 @@ String _accessDenialReason(String reason) =>
 
 /// Recorded only because a background path could not confirm access and needs
 /// the foreground app to check (community_gate maps every non-explicit state
-/// to this). It is D225 "unknown", not a server refusal: sending stays closed
+/// to this). It is "unknown", not a server refusal: sending stays closed
 /// through [explicitAccessDenial], but a collection draft does not treat it as
-/// a decided denial (D235).
+/// a decided denial.
 const _unconfirmedAccessReasons = {'needs_foreground'};
 
 /// True only for the named unknown reasons above. A stored value outside the
@@ -175,7 +175,7 @@ class AccessBinding {
     }
     // The personal data owner is the Kakao member, already proven equal above.
     // An INACTIVE context left by a server account that was deleted (Kakao
-    // unlink, D282-1) carries the old account fingerprint; the same member
+    // unlink) carries the old account fingerprint; the same member
     // signing in again gets a new account id. That is not someone else's data:
     // no binding (the new account must consent again), but no owner denial.
     // An ACTIVE context of another account still blocks.

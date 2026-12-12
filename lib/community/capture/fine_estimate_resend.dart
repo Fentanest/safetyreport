@@ -33,7 +33,7 @@ import '../upload_hooks.dart';
 import 'community_capture.dart';
 import 'original_observation_scope.dart';
 
-/// 폰에 기록된 동의 근거를 읽지 못했다(D225: 확인 못 함은 연동 안 함이 아니다).
+/// 폰에 기록된 동의 근거를 읽지 못했다(확인 못 함은 연동 안 함이 아니다).
 /// 조용한 null/0으로 바꾸지 않고 호출자에게 낸다 — 사진 보충은 재시도 의도를,
 /// 일괄 재전송은 완료 표시를 남기지 않아 다음 실행이 다시 본다.
 class SharingOriginUnavailable implements Exception {
@@ -44,7 +44,7 @@ class SharingOriginUnavailable implements Exception {
 }
 
 /// 재해석할 최신 관측의 개인 저장이 아직 확인되지 않았다(pending/failed). 공유 재전송은
-/// 개인 저장이 확인된 관측만 보낸다(D212·D214·D234) — 보류하고, 개인 저장이 확인된 뒤
+/// 개인 저장이 확인된 관측만 보낸다 — 보류하고, 개인 저장이 확인된 뒤
 /// 다시 시도한다. 사진 보충은 이 오류를 받으면 재시도 의도를 남긴다.
 class ResendHeldUntilPersonalSave implements Exception {
   const ResendHeldUntilPersonalSave(this.sourceReportId);
@@ -138,7 +138,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
 }) async {
   final s = store ?? await CommunityStore.open();
   // 미선택·동의 근거 없음(none)·현재 grant 불일치는 null(공유할 것 없음)이다.
-  // 판정·근거를 읽지 못한 것은 null로 바꾸지 않고 예외로 낸다(D225).
+  // 판정·근거를 읽지 못한 것은 null로 바꾸지 않고 예외로 낸다.
   final gate = sharing;
   if (!await gate.mayQueryServer()) return null;
   final origin = await gate.readLocalCaptureOrigin();
@@ -167,7 +167,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
         },
       );
   if (!scopeSame) return null;
-  // 재해석할 관측 자체가 같은 owner·같은 grant·같은 dataset이어야 한다(P1).
+  // 재해석할 관측 자체가 같은 owner·같은 grant·같은 dataset이어야 한다.
   // 값 대조는 전송 담당과 같은 helper로 한다. 없거나 다르면 발급 0.
   final latest = await s.db.rawQuery(
     'SELECT local_dataset_id, dataset_key, contributor_fingerprint, consent_grant_id FROM source_journal WHERE source_report_id=? ORDER BY source_revision DESC LIMIT 1',
@@ -185,7 +185,7 @@ Future<CaptureResult?> refreshFineEstimateFor(
     },
   );
   if (!observedSame) return null;
-  // 개인 저장이 확인되지 않은 관측은 지금 보내지 않는다(D234) — 호출자가 다시 시도한다.
+  // 개인 저장이 확인되지 않은 관측은 지금 보내지 않는다 — 호출자가 다시 시도한다.
   if (await _latestPersonalSaveState(s.db, await s.localDatasetId(), id) !=
       'saved') {
     throw ResendHeldUntilPersonalSave(id);
@@ -284,7 +284,7 @@ Future<int> resendFineEstimateIfNeeded({
 }) async {
   final s = store ?? await CommunityStore.open();
   // 미선택·동의 근거 없음(none)·로컬 DB 불일치는 0(보낼 것 없음)이다.
-  // 판정·근거를 읽지 못한 것은 0으로 바꾸지 않고 예외로 낸다(D225) — 완료
+  // 판정·근거를 읽지 못한 것은 0으로 바꾸지 않고 예외로 낸다 — 완료
   // 표시를 남기지 않으므로 다음 실행이 다시 본다.
   final gate = sharing;
   if (!await gate.mayQueryServer()) return 0;
@@ -301,7 +301,7 @@ Future<int> resendFineEstimateIfNeeded({
   // 않고 닫는다(helper가 빈 값을 false로 본다).
   // 현재 context의 grant가 원본과 다르면(교체 중) 실행하지 않는다.
   // 서버 context가 없어도 원 grant를 로컬로 확인할 수 있으면(knownGrant) 원 grant의
-  // 로컬 관측으로 만든다(보내지 않음 — 연결이 다시 생기면 기존 경로가 올린다, D234).
+  // 로컬 관측으로 만든다(보내지 않음 — 연결이 다시 생기면 기존 경로가 올린다).
   final ctx = await s.activeContext();
   if (ctx != null && ctx['consent_grant_id'] != read.consentGrantId) {
     return 0;
@@ -367,13 +367,13 @@ Future<int> resendFineEstimateIfNeeded({
             ? (await s.meta(_metaCursorKey) ?? '')
             : ''; // 버전이 바뀌었으면 이전 커서는 의미가 없다 — 처음부터.
         // 개인 저장 미확인으로 보류한 첫 신고 직전 커서. 있으면 완료로 표시하지 않고
-        // 다음 실행이 거기서부터 다시 본다(D234).
+        // 다음 실행이 거기서부터 다시 본다.
         String? heldFrom;
 
         while (true) {
           if (LocalDbService.closeRequested) return resent;
           await SyncOperationAdmission.checkOwnership();
-          // 같은 owner·같은 grant의 관측이 있는 신고만 본다(Astra §4).
+          // 같은 owner·같은 grant의 관측이 있는 신고만 본다.
           // 값 대조는 전송 담당과 같은 helper로 증거 행마다 직접 한다.
           // 최신 행(join)은 삭제 검사용, EXISTS는 같은 grant 행 존재용,
           // helper는 그 증거 행의 값 대조용이다(빈 값은 false로 닫는다).
@@ -418,7 +418,7 @@ Future<int> resendFineEstimateIfNeeded({
             if (row != null) {
               if (await _latestPersonalSaveState(s.db, datasetId, id) !=
                   'saved') {
-                // 개인 저장 미확인: 지금 보내지 않고 보류한다(D234).
+                // 개인 저장 미확인: 지금 보내지 않고 보류한다.
                 heldFrom ??= afterId;
                 afterId = id;
                 continue;

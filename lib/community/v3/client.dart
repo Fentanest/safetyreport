@@ -157,7 +157,7 @@ abstract interface class OwnershipRulesV3Api {
   Future<OwnershipLocalRules?> localOwnershipRules();
   Future<void> refreshOwnershipRulesIfDue();
 
-  /// D90 value for the next signed mutation: the applied complete snapshot's
+  /// Value for the next signed mutation: the applied complete snapshot's
   /// control revision, or null = hold (nothing applied / refresh pending).
   Future<String?> signingControlRevision();
 
@@ -224,7 +224,7 @@ class V3Http
     this.responseTimeout = uploadRequestResponseLimit,
   }) : _client = client;
 
-  /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this
+  /// Reservation/consumption budget. Every real HTTP attempt of this
   /// transport — business requests AND the own-snapshot/status reads — reserves
   /// here and is consumed only when it reaches the raw sink.
   final StatusReadCache? statusReads;
@@ -234,12 +234,12 @@ class V3Http
   bool _pinsEvicted = false;
   final String origin, publicKey;
 
-  /// Private: only handed to the egress (never exposed, EM-P3-B).
+  /// Private: only handed to the egress (never exposed).
   final http.Client _client;
   final Future<String?> Function({String? rejected}) token;
   final Future<bool> Function() current;
 
-  /// Send-time budget gate (P2-D): 실제 HTTP send 직전에 소비·검사한다.
+  /// Send-time budget gate: 실제 HTTP send 직전에 소비·검사한다.
   /// 첫 시도·401 재시도마다 호출되며, false면 보내지 않고
   /// `budget_exhausted`(retryable)를 던진다. null이면 제한 없다.
   final V3SendGate? sendGate;
@@ -282,7 +282,7 @@ class V3Http
     while (_stampByRequest.length > 512) {
       _stampByRequest.remove(_stampByRequest.keys.first);
       // A pin was discarded: an unpinned packet can no longer be told apart
-      // from an evicted one, so unknown pins are rebuilt, never sent (720-P2-C).
+      // from an evicted one, so unknown pins are rebuilt, never sent.
       _pinsEvicted = true;
     }
   }

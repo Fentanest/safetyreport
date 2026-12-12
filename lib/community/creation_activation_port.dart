@@ -21,7 +21,7 @@ export 'campaign/control/creation_activation.dart'
         OwnerCreationGuard,
         CreationActivationRefused;
 
-/// 원 record 옆의 고정 guard 잠금 파일 (optlink-4.9 §4 freeze).
+/// 원 record 옆의 고정 guard 잠금 파일 (freeze).
 /// record 파일 자체가 tmp+rename으로 교체되므로 잠금은 교체되지 않는 이
 /// 파일에 건다. fd를 release까지 열어 두고, 다른 fd로는 열지 않는다.
 /// POSIX record lock은 같은 프로세스가 같은 파일의 어느 fd든 닫으면 풀리므로,
@@ -29,12 +29,11 @@ export 'campaign/control/creation_activation.dart'
 File creationScopeLockFile(File recordFile) =>
     File('${recordFile.path}.lock');
 
-/// OWNER private port (optlink-4.9 §4·§7, CREATION-SCOPE).
+/// OWNER private port.
 ///
-/// CONTROL Dart (`activateThenFirstBind`, 통합 브랜치
-/// `creation_activation.dart` @ecbce26e)가 소비하는 typed 경계다.
-/// 선언은 CONTROL `campaign/control/creation_activation.dart` 한 곳이고(2026-11-15
-/// 통합에서 OWNER 사본 삭제), 이 파일은 그 타입을 `implements`하는 파일 구현만
+/// CONTROL Dart (`activateThenFirstBind`)가 소비하는 typed 경계다.
+/// 선언은 CONTROL `campaign/control/creation_activation.dart` 한 곳이고,
+/// 이 파일은 그 타입을 `implements`하는 파일 구현만
 /// 둔다. caller bool·문자열로 권한을 만들지 않는다.
 ///
 /// - `acquire`가 원 target/source guard(잠금 파일 flock)를 잡고,
@@ -137,7 +136,7 @@ final class FileCreationActivationPort implements CreationActivationPort {
     }
     // 잠금은 교체되지 않는 별도 파일에 건다. record 파일 자체에 걸면
     // observe의 읽기(open+close)가 같은 프로세스 잠금을 풀어 버리고,
-    // tmp+rename 교체 뒤에는 옛 inode의 잠금이 된다(P1-1).
+    // tmp+rename 교체 뒤에는 옛 inode의 잠금이 된다.
     // 파일 쓰기 경계: 잠금 파일은 app_file_storage만 연다. 프로세스 전역 1 보유자, 다른 프로세스는
     // 기다리지 않고 거절(busy), 전이마다 파일 identity 대조(hold.verify).
     final PrivateFileHold hold;
@@ -175,13 +174,13 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
   final File recordFile;
 
   /// The exclusive hold on the fixed lock file next to the record (app_file_storage). It is never written, so
-  /// its identity changes only if someone deleted or replaced it (P1-1 fd lock + P3 deletion detection; dev/ino
+  /// its identity changes only if someone deleted or replaced it (fd lock + deletion detection; dev/ino
   /// on Android).
   final PrivateFileHold hold;
   final String controlBootstrap;
   bool _open = true;
 
-  /// 작업 전 잠금 파일 identity 재확인. 다르면 typed 실패 (P3).
+  /// 작업 전 잠금 파일 identity 재확인. 다르면 typed 실패.
   Future<void> _verifyLock() async {
     try {
       await hold.verify();
@@ -347,13 +346,13 @@ final class _FileOwnerCreationGuard implements OwnerCreationGuard {
       intakeDigest: current['intakeDigest'] as String?,
       intakeEvidence: current['intakeEvidence'] as String?,
       origin: current['origin'] as String,
-      // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+      // 단조 record revision (계약 ¶104): 전이마다 1씩 올린다.
       revision: (current['revision'] as int) + 1,
       phase: phase,
       activation: jsonEncode(activation),
     );
     // 파일 쓰기 경계: 원자적 쓰기는 app_file_storage가 맡는다.
-    // (guard 잠금 fd는 별도 파일에 유지 — 쓰기 잠금과 무관, P1-1.)
+    // (guard 잠금 fd는 별도 파일에 유지 — 쓰기 잠금과 무관.)
     await PrivateFiles.writeText(recordFile, raw);
     // read-back: 방금 쓴 값이 그대로 읽혀야 전진이 확정된다.
     final back = CreationScopeRecord.decode(

@@ -65,7 +65,7 @@ class M1fAuthWritePort implements AuthNativeWritePort {
   final CampaignControlClient client;
   final OwnershipBroker broker;
 
-  /// D221 Sol §5.1: the recovery preparation port reads D/auth only; it never opens a business write (native's
+  /// The recovery preparation port reads D/auth only; it never opens a business write (native's
   /// ControlRecoveryGate refuses beginWrite as well).
   final bool readOnly;
   final OperationRecord parent;
@@ -351,7 +351,7 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
        _preparation = true,
        _recoveryConsumer = null;
 
-  /// D221 Sol §5.1: the original install preparation unit inside the recovery gate — the same U-C.local
+  /// The original install preparation unit inside the recovery gate — the same U-C.local
   /// preparation, allocated for native's recovery consumer, with a read-only execution port.
   M1fAuthBusinessUnits._recoveryPreparation({
     required this.client,
@@ -477,7 +477,7 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
   final int ttlMs;
   final Duration drainTimeout, pollEvery;
 
-  /// D221 Sol §5.1: inside the recovery gate the original pending's protected entry is owned by native's
+  /// Inside the recovery gate the original pending's protected entry is owned by native's
   /// recovery consumer (ControlRecoveryGate.checkTicket). Null (every ordinary use): the original auth
   /// operation UUID is the consumer, as before.
   final String? recoveryConsumer;
@@ -809,7 +809,7 @@ class AuthControlInstallationWait extends AuthFenceWait {
   final Object cause;
 }
 
-/// D221 §1.4: a control-only recovery that did not reach native approval. [cause] is the typed
+/// A control-only recovery that did not reach native approval. [cause] is the typed
 /// [ControlRecoveryOutcome] (refused: the original records could not be verified — nothing was notified, the
 /// original stays preserved and the candidate gated until the next actual restart; waiting: the original
 /// obligation or native is not finished). Personal use is not affected by this wait.
@@ -824,9 +824,9 @@ final class ControlRecoveryInstallationWait
   ControlRecoveryOutcome get outcome => cause as ControlRecoveryOutcome;
 }
 
-/// D221 §1.2-5 / Sol §5.1: the original obligation of a verified program, continued inside native's recovery
+/// The original obligation of a verified program, continued inside native's recovery
 /// gate for native's recovery consumer (ControlRecoveryGate.checkTicket). bootstrap_only: the original
-/// bootstrap of the bound D (beginBootstrap → bootstrapDbVerified(program D) → ActualEnd, first bind R1
+/// bootstrap of the bound D (beginBootstrap → bootstrapDbVerified(program D) → ActualEnd, first bind
 /// ExistingVerified) unless native already reports it Ready for that D, then the read-only U-C.local
 /// preparation unit that verifies D; auth_pending additionally finishes its original pending
 /// ([_finishOriginalPending]). No new intent, write, signature, sequence or POST.
@@ -850,7 +850,7 @@ final class _ProductRecoveryContinuation
       case RecoveryProgramKind.authPending:
         break;
       case RecoveryProgramKind.dbResetExisting:
-        // No Dart workflow continues an original db reset (plan §6 U2): never guessed finished.
+        // No Dart workflow continues an original db reset (plan U2): never guessed finished.
         return 'recovery_db_reset_unsupported';
     }
     final d = program.dbUuid;
@@ -1021,7 +1021,7 @@ Future<AuthBusinessUnitProvider> prepareBoundWorkerUnits({
 }
 
 /// The normal process-incarnation cut leaves a bound ledger Recovering even
-/// when no previous reset or recovery plan is outstanding. This is R1 for
+/// when no previous reset or recovery plan is outstanding. This row is for
 /// that same D. The broad bootstrap, first bind and recovery continuation
 /// are deliberately outside this entry point.
 Future<void> _verifyWorkerColdBinding(
@@ -1115,7 +1115,7 @@ void registerM1fAuthProduct({
 
   /// The creation-scope root the store from [openStore] uses (tests pass the explicit root they open the store
   /// with, like `CommunityStore.open(scopeRoot:)`; the product passes none = the platform no-backup root). The
-  /// control-only source reads its program record there without opening the store (D221 §1.3).
+  /// control-only source reads its program record there without opening the store.
   String? creationScopeRoot,
 }) {
   AuthCommitFenceBindings.productBootstrap = () async {
@@ -1132,7 +1132,7 @@ void registerM1fAuthProduct({
         AuthControlWiring.invoker ?? methodChannelInvoker(),
         newRequestId: newUuidV4,
       );
-      // CREATION-SCOPE §5 (E5–E8): the legacy adoption inputs (OWNER's actual reader and recorder, this
+      // The legacy adoption inputs (OWNER's actual reader and recorder, this
       // process's F6 reading, the native intake observation) for the store [open] returns.
       Future<void> adoptionStep(
         Future<void> Function({
@@ -1165,12 +1165,12 @@ void registerM1fAuthProduct({
         status = await client.status();
       } on ControlError catch (error) {
         if (error.code != 'BootstrapRequired') rethrow;
-        // BootstrapRequired is native's routing answer; the plan's origin decides who answers it (D221 §2.3).
+        // BootstrapRequired is native's routing answer; the plan's origin decides who answers it.
         final observation = await client.transport.observeRecovery();
         switch (nativeOpeningForObservation(observation)) {
           case NativeControlRecoveryRequired(:final observation):
             // A damaged control-only family: the private source verifies the original records first. It never
-            // opens CommunityStore (no migration/loader before verification, §1.3).
+            // opens CommunityStore (no migration/loader before verification).
             await _recoverControlOnly(
               client,
               observation,
@@ -1211,7 +1211,7 @@ void registerM1fAuthProduct({
         final result = await AuthControlBootstrap(
           client: client,
           newId: newUuidV4,
-          // D253: the first bind reads the creation record of the store this bootstrap opened (already open by
+          // The first bind reads the creation record of the store this bootstrap opened (already open by
           // the time the bind runs), under the creation root that store was opened with.
           firstBind: _OpenedStoreFirstBind(open),
           bootstrapDb: () async {
@@ -1296,7 +1296,7 @@ void registerM1fAuthProduct({
   };
 }
 
-/// CREATION-SCOPE §4 first bind for the product gateway: [ActivationFirstBind] with OWNER's file port and reader
+/// First bind for the product gateway: [ActivationFirstBind] with OWNER's file port and reader
 /// for the community store that `bootstrapDb` opened (same path, same creation root).
 final class _OpenedStoreFirstBind implements BootstrapFirstBind {
   const _OpenedStoreFirstBind(this._store);

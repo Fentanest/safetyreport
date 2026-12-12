@@ -1,8 +1,8 @@
-// D221 (RECOVERY-PLAN v2 §1.2, §1.3, §7.5): the args_recoverControl bodies of a verified control-only cold
-// recovery. Native (Kotlin K1) issued the recovery/check/challenge/candidate/consumer IDs in its observe reply;
+// The args_recoverControl bodies of a verified control-only cold
+// recovery. Native (Kotlin) issued the recovery/check/challenge/candidate/consumer IDs in its observe reply;
 // the Dart private source (`ControlRecoverySource`) read the original independent records and decided the
 // RecoveryProgram from the values it actually read. This file only builds the exact contract bodies
-// (README "D221 original-source cold recovery", RECOVERY-QA Q1 "verified_control_only: kind"). It grants
+// ("original-source cold recovery", "verified_control_only: kind"). It grants
 // nothing, decides nothing and never invents an ID: every binding value is passed through exactly as native
 // gave it, and a reply that is not waiting for the step is a caller error that is never sent.
 import 'control_recovery_types.dart';
@@ -20,7 +20,7 @@ enum ControlRecoveryStep {
 
 /// The private source's verified description of the ORIGINAL obligation it read, plus the revision of that
 /// one validation run. It is not an approval: native still checks binding, continuity↔program, archive and
-/// candidate (RECOVERY-PLAN §1.2-4/6). Only `ControlRecoverySource` constructs it, after its reads succeeded
+/// candidate (6). Only `ControlRecoverySource` constructs it, after its reads succeeded
 /// (a source test pins the single construction site); a public map cannot become a proof because
 /// [RecoveryProgram] decodes only through the contract schema.
 final class ControlRecoverySourceProof {
@@ -95,7 +95,7 @@ Map<String, Object?> controlRecoveryArgs({
 
 /// The args_recoverControl inspectSequence body: a read-only native read of the EXISTING checked sequence and
 /// key identity for [scopeHash] (v3Hash(session_id)), bound to [latest]'s session/recovery/challenge. It never
-/// increments a counter or creates a key (README; Sol §6).
+/// increments a counter or creates a key (README).
 Map<String, Object?> controlRecoveryInspectSequenceArgs({
   required ControlRecoveryReply latest,
   required String scopeHash,

@@ -67,7 +67,7 @@ Future<PostBindReapproval?> _readRecoveryCandidate(
   );
 }
 
-/// Only an already-authorized D422 writer can use this read port.
+/// Only an already-authorized writer can use this read port.
 Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
   CommunityStore store, {
   required CommunityAuthService auth,

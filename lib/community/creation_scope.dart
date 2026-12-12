@@ -8,8 +8,8 @@ import '../services/file_storage.dart';
 /// 원 생성 genesis binding(op+D+설치 ID).
 ///
 /// record에서 재사용하거나(중단된 genesis·crash resume) 새로 민팅한 값이다.
-/// UUID D와 receipt는 같은 genesis 트랜잭션에서 커밋한다(계약 §3).
-/// [installationId]는 genesis가 할당·재사용해 record에 쓴 값이다(CREATION-SCOPE B행·F1). receipt는
+/// UUID D와 receipt는 같은 genesis 트랜잭션에서 커밋한다(계약).
+/// [installationId]는 genesis가 할당·재사용해 record에 쓴 값이다(B행·F1). receipt는
 /// 이 값만 쓴다 — 설치 ID 포트를 다시 읽지 않는다(값의 원천은 record 하나).
 final class CreationGenesisBinding {
   const CreationGenesisBinding({
@@ -50,7 +50,7 @@ final class PublicationSkipped extends PublicationCompletion {
   const PublicationSkipped();
 }
 
-/// 영수증 바인딩 대조 결과 (P2-1/P3).
+/// 영수증 바인딩 대조 결과.
 ///
 /// - [ReceiptBindingVerified]: v2 영수증이 record와 짝 → 게시 가능.
 /// - [ReceiptBindingMismatched]: 없음·불일치·legacy → 게시 안 함(fail-closed),
@@ -78,7 +78,7 @@ final class ReceiptBindingTransient extends ReceiptBindingCheck {
   const ReceiptBindingTransient(this.cause);
   final Object cause;
 }
-/// Opus open 경로가 부르는 유일한 port (F8).
+/// Open 경로가 부르는 유일한 port (F8).
 ///
 /// open이 첫 managed 파일을 만들기 전에 이 port로 record 슬롯을 확보한다.
 /// 동작:
@@ -163,7 +163,7 @@ abstract final class CreationScope {
           intakeDigest: decoded['intakeDigest'] as String?,
           intakeEvidence: decoded['intakeEvidence'] as String?,
           origin: decoded['origin'] as String,
-          // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+          // 단조 record revision (계약 ¶104): 전이마다 1씩 올린다.
           revision: (decoded['revision'] as int) + 1,
           phase: 'SQL_PREPARED',
           activation: decoded['activation'] as String?,
@@ -232,7 +232,7 @@ abstract final class CreationScope {
           intakeDigest: decoded['intakeDigest'] as String?,
           intakeEvidence: decoded['intakeEvidence'] as String?,
           origin: decoded['origin'] as String,
-          // 단조 record revision (계약 §3 ¶104): 전이마다 1씩 올린다.
+          // 단조 record revision (계약 ¶104): 전이마다 1씩 올린다.
           revision: (decoded['revision'] as int) + 1,
           phase: 'PUBLISHED',
           activation: decoded['activation'] as String?,
@@ -369,7 +369,7 @@ abstract final class CreationScope {
   /// typed 거절, 추정 키 0). 실패는 모두 typed로 던진다(null 합침 0).
   /// 시험은 [scopeRoot]로 명시 주입한다(인자·생성자로만 주입한다).
   ///
-  /// 설치 ID(CREATION-SCOPE B행·F1): 새 record는 [installPort](기본
+  /// 설치 ID(B행·F1): 새 record는 [installPort](기본
   /// [InstallationIdentityPort.ensureForGenesis] — 없으면 할당, 있으면 재사용)로 확보한 Present ID를 담는다.
   /// Present가 아니면 record·디렉터리·DB 파일 어느 것도 만들기 전에
   /// [CreationScopeFailure.installationUnavailable]로 던진다 — null ID로 genesis를 시작하지 않는다. 다음 open이

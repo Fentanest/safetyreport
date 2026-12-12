@@ -1,4 +1,4 @@
-// D221 RECOVERY-PLAN v2 §1.2-3..6, §1.3, §1.4, §7.5 (D1): the CONTROL Dart private source of a verified
+// The CONTROL Dart private source of a verified
 // control-only cold recovery. Native preserved the damaged control family, published a gated candidate that
 // keeps the original continuity (bound D, reset state) and is waiting for this source. The source:
 //
@@ -17,7 +17,7 @@
 //     (restricted entry under the recovery consumer), then validates the CURRENT source again under the next
 //     checkId and sends pendingResolved only when the program is unchanged.
 //
-// Unreadable/malformed is never absence; a failed read sends no notice (§1.4): the original stays preserved,
+// Unreadable/malformed is never absence; a failed read sends no notice: the original stays preserved,
 // the candidate stays gated and the next actual restart validates again. No timer, retry or default value.
 import 'dart:convert';
 
@@ -40,7 +40,7 @@ import 'control_recovery_program_record.dart';
 import 'frozen_continuity.dart';
 import 'recovery_source_io_scope.dart';
 
-/// The result of one control-only recovery run (§7.5). None of these is consent, an AuthTicket or a send
+/// The result of one control-only recovery run. None of these is consent, an AuthTicket or a send
 /// permission; ordinary work still goes through the normal status/bootstrap/admission after approval.
 sealed class ControlRecoveryOutcome {
   const ControlRecoveryOutcome();
@@ -64,7 +64,7 @@ final class ControlRecoveryRefused extends ControlRecoveryOutcome {
 
 /// Not finished yet and nothing failed: native is in a phase this run does not answer, or the original
 /// obligation is legitimately waiting (e.g. an official-scope pending awaiting the user's own login).
-/// What a [ControlRecoveryWaiting] waits for (D274 R2: the screen promises "reopen the app" only where a new
+/// What a [ControlRecoveryWaiting] waits for (the screen promises "reopen the app" only where a new
 /// process actually changes the answer).
 enum ControlRecoveryWaitKind {
   /// Native's plan is in a phase this run does not answer; a new OS process observes and continues it.
@@ -90,7 +90,7 @@ final class ControlRecoveryWaiting extends ControlRecoveryOutcome {
 }
 
 /// The original obligation of a verified program, continued between sourceVerified and pendingResolved under
-/// native's recovery consumer (Sol §5.1): bootstrap_only → beginBootstrap/bootstrapDbVerified(D)/ActualEnd and
+/// native's recovery consumer: bootstrap_only → beginBootstrap/bootstrapDbVerified/ActualEnd and
 /// the read-only preparation unit; auth_pending → the original pending under community_prepare. It must not
 /// start new intents, writes, signatures, sequences or POSTs (native's ControlRecoveryGate refuses them too).
 abstract interface class ControlRecoveryContinuation {
@@ -310,7 +310,7 @@ final class ControlRecoverySource {
 
   Future<_Verified> _readSource(ControlRecoveryReply latest) async {
     AuthCommitFence.requireOutsideSql();
-    // Raw secure single slots first, outside any SQL transaction (RECOVERY-QA "OUTSIDE SQL tx").
+    // Raw secure single slots first, outside any SQL transaction ("OUTSIDE SQL tx").
     final secure = await readRecoveryFrozenSecureReadSet();
     final inspection = await inspectControlBootstrapSources(
       communityPath: _communityPath,
@@ -373,7 +373,7 @@ final class ControlRecoverySource {
     }
   }
 
-  /// The only accepted change between the notices (RECOVERY-QA "expected transition"): the continuation
+  /// The only accepted change between the notices ("expected transition"): the continuation
   /// finished the ORIGINAL auth pending of [expected] — the authority row is no longer transitioning, keeps D and
   /// the generation, and records that exact operation, target and generation as its last completion
   /// (`AuthTransitionController._finish`). A different op/target/generation or a new pending is not this.
@@ -516,7 +516,7 @@ final class ControlRecoverySource {
     return authority;
   }
 
-  /// The program from the values actually read (§1.3 last paragraph). A transitioning authority row is the
+  /// The program from the values actually read (last paragraph). A transitioning authority row is the
   /// original auth pending: its op/target/generation are passed on unchanged; a descriptor the controller
   /// cannot parse is an unsupported original pending (case 49), never replaced.
   RecoveryProgram _decideProgram(

@@ -1,5 +1,5 @@
 import '../services/native_work_scheduler.dart';
-// 업로드 일시 중지(서버 점검) — CLIENT-RULES 5절(2-9).
+// 업로드 일시 중지(서버 점검).
 //
 // 서버가 본체다: 중지 중이면 업로드·manifest·진행 보고가 DB 쓰기 전에 503 `maintenance` 로 끝난다.
 // 이 앱은 그 판정을 미리 알고 덜 두드린다.
@@ -177,7 +177,7 @@ class UploadPause {
   }
 
   /// 업로드·manifest·진행 보고가 받은 503 `maintenance`. [error] 는 응답 본문의 `error` 객체.
-  /// 503 쪽 문구가 없으면 저장된 운영자 문구(status 로 받은 것)를 지우지 않는다(R1-10).
+  /// 503 쪽 문구가 없으면 저장된 운영자 문구(status 로 받은 것)를 지우지 않는다.
   static Future<UploadPause> applyMaintenance(
     CommunityStore store,
     Map<String, Object?>? error, {
@@ -344,7 +344,7 @@ class UploadPause {
   }
 }
 
-/// 상단 배너 문구(2-13). 시각은 기기 시간대 KST "오전/오후 h시 m분", 오늘이 아니면 "10월 23일 오전 9시".
+/// 상단 배너 문구. 시각은 기기 시간대 KST "오전/오후 h시 m분", 오늘이 아니면 "10월 23일 오전 9시".
 String uploadPauseBannerText(UploadPause pause, {DateTime? now}) {
   final at = pause.resumeAt;
   if (at == null) {

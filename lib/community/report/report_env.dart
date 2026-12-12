@@ -65,7 +65,7 @@ class ReportEnv {
       platformOverride ??
       (defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android');
 
-  /// 헤더 `X-Client-App` 값(6-3).
+  /// 헤더 `X-Client-App` 값.
   static String clientApp() => 'mobile/${platform()}';
 
   static http.Client newClient() => (clientFactory ?? http.Client.new)();

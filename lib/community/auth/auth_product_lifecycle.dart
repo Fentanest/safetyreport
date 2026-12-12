@@ -140,7 +140,7 @@ class AuthProductLifecycle {
 
   static final _startupSessionKey = Object();
 
-  /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the session reader of the [start] that is installing now. Only
+  /// The session reader of the [start] that is installing now. Only
   /// the control-only recovery continuation reads it, to finish the ORIGINAL auth pending inside the recovery
   /// gate exactly as [ControllerSessionTransitions.recoverAtStartup] would after installation. Null when the
   /// installation was not entered through [start] (no reader is invented).

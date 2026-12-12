@@ -1,4 +1,4 @@
-/// Shared definition of "a row this installation can still send" (이슈 176).
+/// Shared definition of "a row this installation can still send".
 ///
 /// The legacy uploader, `ClientNotice` and the maintenance queue judgement all
 /// read the same SQL pieces here instead of keeping private copies. Extraction
@@ -10,7 +10,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
-/// Sticky-v3 sealed scopes for legacy-SQL exclusion (P2-A).
+/// Sticky-v3 sealed scopes for legacy-SQL exclusion.
 ///
 /// [fpDatasets] maps an account fingerprint to its sealed datasets (activation
 /// values record the fingerprint present at seal time). [legacyDatasets] are
@@ -28,7 +28,7 @@ class SealedScopes {
 String _inPlaceholders(Iterable<Object?> values) =>
     values.isEmpty ? '' : '(${values.map((_) => '?').join(',')})';
 
-/// Sticky-v3 sealed scopes (P2-A): (account fingerprint, dataset) pairs,
+/// Sticky-v3 sealed scopes: (account fingerprint, dataset) pairs,
 /// plus legacy dataset-wide seals whose activation value predates the
 /// recorded fingerprint. A legacy row is sealed when its OWN original scope
 /// matches — the seal is never re-derived from the current session, so an
@@ -69,7 +69,7 @@ Future<SealedScopes> readSealedScopes(DatabaseExecutor db) async {
 /// [datasetCol]/[fpCol] are the column references (with or without alias).
 /// Appended args go to [args]. Empty when nothing is sealed.
 ///
-/// NULL safety (P2-A): the match is always true/false, never NULL. A NULL
+/// NULL safety: the match is always true/false, never NULL. A NULL
 /// dataset cannot be attributed to any sealed scope, so the row stays a
 /// legacy candidate instead of vanishing from every legacy query
 /// (`NOT (NULL)` would filter it out of nextDueAt/selection/cleanup and
@@ -132,7 +132,7 @@ String sealedOutboxExclusion(SealedScopes sealed, List<Object?> args) {
 
 /// legacy 업로더가 지금 writer 의 대기 행을 고를 때 보는 귀속 조건.
 /// `_frontRows`·`_sendableCount` 와 유지보수 대기열 판정이 이 조각을 함께 쓴다.
-/// local_dataset_id 는 일부러 보지 않는다(P2-B option (a)): 회전해도 같은
+/// local_dataset_id 는 일부러 보지 않는다(option (a)): 회전해도 같은
 /// dataset 이면 계속 전송 대상이다. 그래서 회전으로 물러난 local_dataset_id
 /// 행이라도 이 조건을 만족하면 아직 보낼 수 있는 행이다.
 const String legacyUploadScopePredicate =
@@ -211,7 +211,7 @@ final String receiptGlob = [
 ].map((n) => '[0-9a-f]' * n).join('-');
 
 /// `_enqueueUnacked`가 durable 확인 없이 완료로 적힌 행을 다시 확인받기 위해
-/// `ack_status`를 NULL로 되돌리는 상태 목록. P1 L3도 같은 집합을 본다.
+/// `ack_status`를 NULL로 되돌리는 상태 목록. L3도 같은 집합을 본다.
 const Set<String> legacyReceiptRepairAckStates = {
   'accepted',
   'duplicate',
@@ -227,7 +227,7 @@ final String legacyReceiptRepairAckStatesSql = legacyReceiptRepairAckStatesIn(
   legacyReceiptRepairAckStates,
 );
 
-/// 이슈 178: `rotateDataset('full_resync')` 로 **물러난 local** 의 행이 지금 local
+/// `rotateDataset('full_resync')` 로 **물러난 local** 의 행이 지금 local
 /// 의 같은 신고 사본에 의해 대체(superseded)됐는지 판정하는 조건.
 ///
 /// [alias] 행이 물러난 local(`local_dataset_id IS NOT ?` = [currentLocal])일 때,
@@ -241,7 +241,7 @@ final String legacyReceiptRepairAckStatesSql = legacyReceiptRepairAckStatesIn(
 ///
 /// 지금 local 에 같은 신고가 **없는** 물러난 local 행(예: 옛 local 에만 남은
 /// 미전송 신고)은 대체가 아니므로 계속 보낼 수 있다 — 자료 유실 금지
-/// (P2-B option (a)). [currentLocal] 이 비어 있으면 아무것도 제외하지 않는다('').
+/// (option (a)). [currentLocal] 이 비어 있으면 아무것도 제외하지 않는다('').
 /// 인자는 [args]에 덧붙인다.
 String legacyRetiredLocalSupersededCondition(
   String alias,
@@ -276,7 +276,7 @@ String legacyRetiredLocalSupersededExclusion(
   return condition.isEmpty ? '' : ' AND NOT $condition';
 }
 
-/// P1용 L3: outbox가 없고, 아직 ACK가 없거나 영수증 형식이 틀려
+/// 용 L3: outbox가 없고, 아직 ACK가 없거나 영수증 형식이 틀려
 /// `_enqueueUnacked`가 다시 넣을 수 있는 journal. 426 해제로
 /// `client_upgrade_required`가 풀린 행도 포함한다.
 String legacyReenqueueableP1Query(String sealedExclusion) =>

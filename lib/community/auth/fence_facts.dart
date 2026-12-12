@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 
-/// Same-instant window for fence reads (upload cost fix S1, D310).
+/// Same-instant window for fence reads (upload cost fix S1).
 ///
 /// The fence rules (`requireAuthInTx`, `_requireOriginal`, `checkOwnership`,
 /// participation scope, …) are NOT changed: they run the same comparisons in
@@ -19,7 +19,7 @@ import 'package:sqflite/sqflite.dart';
 /// transaction nobody else can write and the same connection is serialized,
 /// so the same read returns the same rows within the window.
 ///
-/// Conditions (design v3 §V3-3):
+/// Conditions (design v3 V3-3):
 /// 1. a window is closed when its body ends; a callback that later runs in its
 ///    zone reads directly (never from a closed window);
 /// 2. writes inside an open window are a bug (tests watch [debugInOpenWindow]);

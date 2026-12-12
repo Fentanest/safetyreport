@@ -1,4 +1,4 @@
-// 1회 전송 진행 보고(CLIENT-RULES 4-1): POST {SUPABASE_URL}/functions/v1/community-ingest/progress.
+// 1회 전송 진행 보고: POST {SUPABASE_URL}/functions/v1/community-ingest/progress.
 //
 // 개수와 상태 코드만 보낸다(신고 ID·본문·URL·공식 사이트 ID·기기 식별자는 넣을 칸이 없다).
 // 마지막 시도·전송 내용 요약은 community.db meta 에 둔다 — 앱과 WorkManager isolate 가 같은 파일을 열어 공유한다.

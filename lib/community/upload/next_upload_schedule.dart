@@ -43,7 +43,7 @@ enum NextUploadWaitReason {
   /// 미래 시각에 예정된 일반 큐/영수증 작업 대기.
   scheduledWork,
 
-  /// 진전 없는 실행 뒤 이미 지난 기한(D124) 또는 기한 조회 실패의 점증 백오프.
+  /// 진전 없는 실행 뒤 이미 지난 기한 또는 기한 조회 실패의 점증 백오프.
   pastDueBackoff,
 
   /// 업로드 실패(failed/null) 뒤 기본 안전 지연 대기.
@@ -142,7 +142,7 @@ Duration computeCloudRetryDelay({
   return remaining < minDelay ? minDelay : remaining;
 }
 
-/// D124 점증 백오프(30초 → 60초 → 120초 → 240초 → 480초 → 최대 900초=15분).
+/// 점증 백오프(30초 → 60초 → 120초 → 240초 → 480초 → 최대 900초=15분).
 ({Duration delay, int nextStreak}) nextProgressiveBackoff(int currentStreak) {
   final clamped = currentStreak < 0 ? 0 : currentStreak;
   final nextStreak = clamped < 6 ? clamped + 1 : 6;
@@ -388,7 +388,7 @@ NextUploadSchedule decideNextUploadSchedule({
     );
   }
 
-  // D124: 진전 없는 실행 뒤 이미 지난 기한은 30s..15m 점증 백오프.
+  // 진전 없는 실행 뒤 이미 지난 기한은 30s..15m 점증 백오프.
   if (!combined.isAfter(now)) {
     final backoff = nextProgressiveBackoff(effectiveStreak);
     final due = clampBlockingDue(

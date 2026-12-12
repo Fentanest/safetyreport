@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 4.1 (campaign-control-v2 optlink-4.8) — the original bootstrap gateway's waiter.
+// The original bootstrap gateway's waiter.
 // One waiterId = one wait generation bound to one observed bootstrap row. Delivery attempts are kept
 // apart from that logical waiter: only the CURRENT attempt's answer counts; a replaced attempt's late
 // success or error (including CompletionUnavailable) is ignored and never cancels the operation. A
@@ -16,7 +16,7 @@ import '../campaign/control/control_v2_transport.dart'
 typedef BootstrapAvailabilitySend =
     Future<BootstrapAvailability> Function(String waiterId, int generation);
 
-/// The logical wait ended without availability (B's own session ended, W2) or the reply was invalid.
+/// The logical wait ended without availability (B's own session ended) or the reply was invalid.
 class BootstrapAvailabilityEnded implements Exception {
   const BootstrapAvailabilityEnded(this.code, [this.cause]);
   final String code;

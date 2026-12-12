@@ -1,10 +1,10 @@
-// D309: 공유한 자료 삭제 요청의 결과를 확인하지 못해 공유가 멈춘 폰에서, 같은 삭제
+// 공유한 자료 삭제 요청의 결과를 확인하지 못해 공유가 멈춘 폰에서, 같은 삭제
 // 요청을 다시 보낸다. 새 삭제 규칙이 아니다: 처음 요청과 같은
 // [CommunityUploadHooks.requestDeletion] 순서(로컬 표시 → 중앙 삭제 → 성공이면 확정·적용)를
 // 그대로 쓰고, 성공이면 게이트의 [CommunityGate.handleContributionsDeleted]까지 잇는다
 // (2026-09-27 주석 처리된 설정 카드 `_delete`의 순서와 같다).
 //
-// 화면 조각은 `lib/widgets/deletion_retry_notice.dart`. "공유 새로 시작"(D274)도 삭제 대기
+// 화면 조각은 `lib/widgets/deletion_retry_notice.dart`. "공유 새로 시작"도 삭제 대기
 // 상태에서는 같은 함수·조각을 쓸 수 있게 떼어 두었다.
 import 'dart:async';
 import 'dart:convert';
@@ -17,14 +17,14 @@ import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_account_client.dart';
 import 'upload_hooks.dart';
 
-/// 사용자 승인 문구(D309). 글자·띄어쓰기·문장부호를 바꾸지 않는다.
+/// 사용자 승인 문구. 글자·띄어쓰기·문장부호를 바꾸지 않는다.
 /// 결과를 모르는 삭제 요청이 남은 경우(prepared 표시).
 const deletionRetryNoticeText =
     "공유한 자료 삭제 요청의 결과를 확인하지 못해 공유를 멈췄어요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.";
 const deletionRetryButtonText = '삭제 요청 다시 보내기';
 
 /// 서버에서는 지웠고 이 폰 정리만 남은 경우(confirmed 표시만). 앞 두 문장은 원래 글,
-/// 마지막 문장은 승인 문구의 둘째 문장 그대로(D309 후속 결정).
+/// 마지막 문장은 승인 문구의 둘째 문장 그대로(후속 결정).
 const deletionCleanupNoticeText =
     "서버에서는 삭제했지만 이 휴대폰에 남은 공유 대기 자료를 정리하지 못했어요. 정리될 때까지 공유하지 않아요. 아래 '삭제 요청 다시 보내기'를 눌러 주세요.";
 

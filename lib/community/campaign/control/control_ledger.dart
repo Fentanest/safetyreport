@@ -168,7 +168,7 @@ class CampaignControlLedger implements CampaignControlPort {
     final ledger = CampaignControlLedger._(db, env, config, ControlHealth.recovering);
     await ledger._recover(fresh: fresh);
     // 최초 DB UUID 생성/조회는 Recovering의 독점 bootstrap이다: 바인딩 전에는
-    // 입장·Drained·업무 진입이 없다 (정본 §2.1, T43).
+    // 입장·Drained·업무 진입이 없다 (정본 T43).
     final bound = (await ledger._db!.query('control')).single['bound_db_uuid'];
     ledger.health = (bound == null || recoverBoundOnBoot)
         ? ControlHealth.recovering
@@ -289,7 +289,7 @@ class CampaignControlLedger implements CampaignControlPort {
       [env.monoMs()],
     );
     if (n > 0) {
-      // 실행권을 한 번도 받지 않은(Granted) 보호 permit은 만료와 함께 취소한다 (정본 §3.2).
+      // 실행권을 한 번도 받지 않은(Granted) 보호 permit은 만료와 함께 취소한다 (정본).
       // InUse는 실제 종료까지 그대로 두어 Stale가 입장을 계속 막는다.
       await tx.rawUpdate(
         "UPDATE permit SET state='closed', result='expired' WHERE state='granted' "
@@ -346,7 +346,7 @@ class CampaignControlLedger implements CampaignControlPort {
     return null;
   }
 
-  // ---------------------------------------------------------------- DB 바인딩 / reset (§5)
+  // ---------------------------------------------------------------- DB 바인딩 / reset
 
   /// community DB UUID 관찰. 처음이면 바인딩, 같으면 OK, 다르면(예기치 않은 변경)
   /// 자동 stop을 걸어 covered 참가자를 revoke하고 옛 DB의 의도를 Obsolete로 만든다.
@@ -490,7 +490,6 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Ok');
       });
 
-  // ---------------------------------------------------------------- barrier (§3)
 
   Future<Res> acquireStop(String owner, String requestId, {int? ttlMs}) =>
       _op(requestId, 'acquireStop', (tx, ctl) async {
@@ -562,7 +561,7 @@ class CampaignControlLedger implements CampaignControlPort {
     return b['state'] == 'held' ? BarrierState.held : BarrierState.stale;
   }
 
-  /// 권한 발급이 아니라 상태 관찰 (§3.3).
+  /// 권한 발급이 아니라 상태 관찰.
   Future<Res> drain(String owner, String barrierId) async {
     if (_db == null) return const Res('Unavailable');
     if (currentHealth != ControlHealth.ready) return const Res('Unknown');
@@ -588,7 +587,7 @@ class CampaignControlLedger implements CampaignControlPort {
     }
   }
 
-  /// 보호 permit (§3.4). 이전 drain 반환값을 허가로 쓰지 않고 같은 tx에서 다시 검사.
+  /// 보호 permit. 이전 drain 반환값을 허가로 쓰지 않고 같은 tx에서 다시 검사.
   Future<Res> beginProtected(
     String owner,
     String barrierId,
@@ -649,7 +648,6 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Ok');
       });
 
-  // ---------------------------------------------------------------- 참가자 (§4)
 
   @override
   Future<Res> reserveUnit({
@@ -757,7 +755,7 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Ok');
       });
 
-  // ---------------------------------------------------------------- 업무 쓰기 permit (§4.3)
+  // ---------------------------------------------------------------- 업무 쓰기 permit
 
   @override
   Future<Res> beginWrite(String handle, String requestId) =>
@@ -838,7 +836,7 @@ class CampaignControlLedger implements CampaignControlPort {
         return const Res('Ok');
       });
 
-  // ---------------------------------------------------------------- 재평가 / 의도 (§6.3, §6.8)
+  // ---------------------------------------------------------------- 재평가 / 의도
 
   Future<Map<String, Object?>> snapshotControl() async => _ctl(_db!);
 

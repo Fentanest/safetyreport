@@ -1,4 +1,4 @@
-// optlink-4.9 CREATION-SCOPE §4 (D253): the original bootstrap gateway's FIRST native bind runs only through
+// The original bootstrap gateway's FIRST native bind runs only through
 // [ActivationFirstBind] — after the OWNER record and SQL receipt are both ACTIVATED (`activateThenFirstBind`).
 // `AuthControlBootstrap.firstBind` is required and there is no direct-verify fallback (`tool/release_gate_first_bind.py`).
 // The OWNER implementations are FileCreationActivationPort and FileCreationIdentityReader; refusal reasons use the
@@ -58,7 +58,7 @@ abstract interface class BootstrapFirstBind {
   });
 }
 
-/// §4: OWNER identity (required) → binding from the original native observation → ACTIVATING → SQL activated →
+/// OWNER identity (required) → binding from the original native observation → ACTIVATING → SQL activated →
 /// external ACTIVATED → only then the first bind. Anything but a present, matching identity is a typed refusal
 /// and nothing is sent.
 final class ActivationFirstBind implements BootstrapFirstBind {
@@ -74,7 +74,7 @@ final class ActivationFirstBind implements BootstrapFirstBind {
     required Future<T> Function() verify,
   }) async {
     // The original native observation decides first. A ledger already bound to THIS D (e.g. Recovering of an
-    // existing install) is contract row R1 ExistingVerified: the one verify, no activation, no record needed.
+    // existing install) is contract row ExistingVerified: the one verify, no activation, no record needed.
     // Bound to another D is refused. Only a never-bound ledger takes the creation-record activation.
     final status = await nativeStatus();
     ControlV2Contract.instance.validate('observationReply', status);

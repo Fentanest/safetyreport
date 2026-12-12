@@ -1,15 +1,14 @@
-// optlink-4.9 CREATION-SCOPE §5 D228 / §5.1 D244 / §5.2 D246 provenance
 // judgment on the frozen 14-key intake read set. CONTROL combines readings it
 // does not produce:
-// - native's legacy-row observation (E5/D268: labels the OWNER record origin
+// - native's legacy-row observation (E5: labels the OWNER record origin
 //   only, never a precondition) and the native 4-key nativeIntakeReadSet, where
-//   native itself already applies the D244 neutral rule to
+//   native itself already applies the neutral rule to
 //   nativeValidControlRow (catalog native.control_valid_row);
 // - OWNER raw 10-key reads, including the raw `meta.db_incarnation` value;
 // - F6 transfer/quarantine evidence (engine-orphan lane defines the manifest).
 // It never turns a read failure, a missing reader or a caller bool into
 // absence, and the wire kind stays legacy_empty_exception_D228 for all three
-// routes; D244/D246 differ only in the OWNER record origin and kept D.
+// routes; differ only in the OWNER record origin and kept D.
 import 'legacy_producer_inventory.dart';
 import 'd370_alias_evidence.dart';
 import 'legacy_owner_scope.dart';
@@ -17,7 +16,7 @@ import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 
 /// Native's legacy-row observation (`status.legacyRow`, or before approval the observe plan origin).
-/// [none] covers the optional field being absent or null. E5 (D268): it only labels the OWNER record
+/// [none] covers the optional field being absent or null. E5: it only labels the OWNER record
 /// origin; it is never an acceptance precondition.
 enum NativeLegacyRow {
   none,
@@ -86,14 +85,14 @@ final class OwnerLegacyIntake {
   final LegacyProducerInventory producerInventory;
 }
 
-/// F6 (CREATION-SCOPE §6, D245/D247) result as the transfer intake judged it
+/// F6 result as the transfer intake judged it
 /// from the native/OWNER `transferEvidence` reading. Only [notTransferred]
-/// continues to D228/F3/D244/D246; a transferred-in state is T's own new
+/// continues to the same family; a transferred-in state is T's own new
 /// genesis route, and unresolved stays the existing Fault/recovery row.
 enum LegacyTransferJudgment { notTransferred, transferred, unresolved }
 
 /// T3 quarantine manifests that exist on this device. Quarantined content is
-/// not retained history (§5 B row / §6 T3), but D246 §5.2(3) still requires
+/// not retained history (B row / T3), but (3) still requires
 /// that the incarnation appears in no quarantine/backup manifest.
 sealed class LegacyQuarantineManifests {
   const LegacyQuarantineManifests();
@@ -111,7 +110,7 @@ final class QuarantineInProgress extends LegacyQuarantineManifests {
 
 /// Complete manifests and the shared-DB incarnation values they recorded.
 /// [incarnationsRead] other than present/absent means the values cannot be
-/// compared, which rejects D246 (never assumed different).
+/// compared, which rejects (never assumed different).
 final class CompleteQuarantineManifests extends LegacyQuarantineManifests {
   CompleteQuarantineManifests({
     required this.incarnationsRead,
@@ -126,7 +125,7 @@ final class CompleteQuarantineManifests extends LegacyQuarantineManifests {
   final Set<String> incarnations;
 }
 
-/// F6 inputs for every route; D246 additionally compares the manifests.
+/// F6 inputs for every route; additionally compares the manifests.
 final class LegacyTransferEvidence {
   const LegacyTransferEvidence({
     required this.judgment,
@@ -158,7 +157,7 @@ enum LegacyAdoptionRoute {
 
   const LegacyAdoptionRoute(this.recordOrigin);
 
-  /// OWNER record origin (CREATION-SCOPE §5 rows); not a wire value.
+  /// OWNER record origin (rows); not a wire value.
   final String recordOrigin;
 }
 
@@ -166,8 +165,8 @@ sealed class LegacyAdoptionJudgment {
   const LegacyAdoptionJudgment();
 }
 
-/// D228 input accepted. [readSet] is the reported intakeReadSet (all absent;
-/// D246 reports canonicalUuid absent). [keptDbUuid] is D for D246 only.
+/// Input accepted. [readSet] is the reported intakeReadSet (all absent;
+/// Reports canonicalUuid absent). [keptDbUuid] is set only for the kept-incarnation route.
 final class LegacyAdoptionAccepted extends LegacyAdoptionJudgment {
   const LegacyAdoptionAccepted._(this.route, this.readSet, this.keptDbUuid);
   final LegacyAdoptionRoute route;
@@ -178,7 +177,7 @@ final class LegacyAdoptionAccepted extends LegacyAdoptionJudgment {
 }
 
 /// F6 decides first: transferred-in (T's own genesis), unresolved transfer
-/// evidence or an unfinished quarantine is not a D228-family input at all.
+/// evidence or an unfinished quarantine is not a -family input at all.
 enum LegacyAdoptionBlock {
   transferred,
   transferUnresolved,
@@ -288,7 +287,7 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
   for (final entry in reads.entries) {
     if (entry.key == 'canonicalUuid') continue;
     // A current account transition cannot establish the original DB owner.
-    // Other readable history is retained in the D370 proof.
+    // Other readable history is retained in the proof.
     if (sameAndroidOwner == true &&
         entry.key != 'personalAccountChangePhase' &&
         entry.key != 'personalAccountChangePending') {
@@ -305,8 +304,8 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
     }
   }
   final incarnation = owner.incarnation;
-  // E5 (D268): the route is only the OWNER record origin. A kept incarnation is D246 (keep D); otherwise
-  // native's legacy-row observation picks the D244 label. No fingerprint observation is a precondition.
+  // E5: the route is only the OWNER record origin. A kept incarnation is (keep D); otherwise
+  // native's legacy-row observation picks the label. No fingerprint observation is a precondition.
   final route = incarnation != null
       ? LegacyAdoptionRoute.neverBoundIncarnationD246
       : switch (legacyRow) {

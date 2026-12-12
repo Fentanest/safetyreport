@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 3.2 (campaign-control-v2 optlink-4.8): the ONE I/O entry of the original
+// The ONE I/O entry of the original
 // bootstrap gateway. The whole body (community.db open, migration, creator, UUID read/
 // ensure) runs inside a single storage activity that native admits against the granted
 // bootstrap capability BEFORE any I/O starts and that ends only when the body's raw
@@ -61,7 +61,7 @@ abstract final class BootstrapIoScope {
     String capability,
     Future<T> Function() body,
   ) async {
-    // Darwin: the same rule is required (ENGINE-ORPHAN 8) on its own coordinator; it is
+    // Darwin: the same rule is required on its own coordinator; it is
     // NOT implemented here yet and is reported as an iOS gap, never as Android coverage.
     if (!_androidFenced) return body();
     final path =
@@ -90,7 +90,7 @@ abstract final class BootstrapIoScope {
     } catch (error) {
       throw BootstrapIoUnregistered('helper_reservation_failed: $error');
     }
-    // The helper binds this body's transactions/cursors to the scope (P11): every helper request issued
+    // The helper binds this body's transactions/cursors to the scope: every helper request issued
     // inside carries it, including ones made through a connection cached before this body started.
     DatabaseStorage.propagatedZoneKeys.add(srControlScopeZoneKey);
     return DatabaseStorage.readActivity<T>(

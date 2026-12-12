@@ -454,14 +454,14 @@ class LegacyOutbox {
     'personal_save_state',
   ];
 
-  /// D124: the DDL + state initialization is idempotent and was re-run (a write transaction) on EVERY call, twice
+  /// The DDL + state initialization is idempotent and was re-run (a write transaction) on EVERY call, twice
   /// per upload run. Once per process and database connection is enough: the tables only ever appear.
   static final Expando<Set<String>> _initialized = Expando<Set<String>>();
 
   /// For tests: how many times the initialization transaction really ran.
   static int initializeRuns = 0;
 
-  /// D124: read-only pre-check — is a scan worth opening a driver, unit and write for? False when there are no
+  /// Read-only pre-check — is a scan worth opening a driver, unit and write for? False when there are no
   /// outbox rows, or the scan of this scope is complete, no row is newer than it, and no deferred row / waiting
   /// disposition is due. [force] (a run that stored something, a manual run) asks for a re-evaluation anyway.
   /// Any doubt (missing table, unreadable row) answers true: the scan itself stays the source of truth.
@@ -717,7 +717,7 @@ class LegacyOutbox {
   /// 이관을 보류하는 행(target 이 이미 있는 행의 policy_wait 판정에만 쓴다).
   /// 2.6.4 의 schema_invalid dead_letter 는 보류하지 않는다. 다만 실제 2.5.0~2.6.4 raw 행은 모두
   /// client_observation 을 가져 [_content] 가 null → 이 함수에 닿기 전에 sealed/raw_evidence_missing 으로 봉인된다
-  /// (D117). 그 신고의 회복은 이관기가 아니라 v3 저장 원문 탐색(V3StoredSource → V3SourceQueue.captureNext)이
+  /// . 그 신고의 회복은 이관기가 아니라 v3 저장 원문 탐색(V3StoredSource → V3SourceQueue.captureNext)이
   /// 개인 DB 의 원 raw 로 새 event 를 만들어 올리는 경로가 맡는다. 이 예외가 닿는 것은 client_observation 이
   /// 없는 합성 행뿐이다. 다른 사유의 dead_letter·blocked 와 blocked_reason 이 있는 행은 그대로 보류한다.
   bool _parked(Map row) {
@@ -1147,7 +1147,7 @@ class LegacyOutbox {
         q['delivery'] == 'pending';
   }
 
-  /// R12: trusted historical origin is still required. Source loading occurs
+  /// Trusted historical origin is still required. Source loading occurs
   /// outside SQLite; exact identity is pinned and reloaded by the producer.
   Future<String> reserve(int physicalId) async {
     try {
@@ -1206,7 +1206,7 @@ class LegacyOutbox {
             !scope.binding.keys.every((k) => scope.binding[k] == row[k])) {
           return 'waiting';
         }
-        // D528: 완료(eligible=1) 여부는 이관 차단 사유가 아니다. 옛 앱이 남긴
+        // 완료(eligible=1) 여부는 이관 차단 사유가 아니다. 옛 앱이 남긴
         // 비완료 백업 행도 원문 증거가 맞으면 V3 큐로 이관해 서버가 판정하게 한다.
         if (row['personal_save_state'] != 'saved' ||
             _parked(row) ||

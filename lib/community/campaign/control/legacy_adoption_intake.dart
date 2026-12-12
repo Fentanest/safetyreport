@@ -1,25 +1,25 @@
-// optlink-4.9 CREATION-SCOPE §5 D228/D244/D246 OWNER intake reader (D).
+// OWNER intake reader.
 //
 // `OwnerLegacyIntake`(legacy_adoption.dart:35)를 실제 저장소에서 엄격 판독한다.
 // 계약 `contracts/campaign-control-v2/INTAKE-COVERAGE.md`(정본 표) +
 // `intake-source-coverage.json` creationScope49(서브소스 열거·neutral 규칙) +
-// `CREATION-SCOPE.md` §5.0(D250 값 규칙)·§5.2(D246)·(Q3)(초기 스냅숏 고정).
+// `CREATION-SCOPE.md` (값 규칙)· (Q3)(초기 스냅숏 고정).
 // - 각 키는 present/absent/unreadable/malformed 중 하나다. 읽기 실패를
 //   absent로 낮추지 않는다(집계: malformed > unreadable > present > absent).
 // - 읽기만 한다. CommunityStore.open·마이그레이션·보수·기본값 0.
 //   DB는 `openAppDatabase(readOnly)`로만 연다(F6 격리 fence 자동 적용).
-// - 중립 판정은 계약 intakeValueRules 그대로다: D250 3종(게이트 neutral 상태·
+// - 중립 판정은 계약 intakeValueRules 그대로다: 3종(게이트 neutral 상태·
 //   denial pair·context neutral 행) + S2 2종(pending_login·consumed_callback
 //   present-valid). 그 밖의 값·모르는 값·읽기 실패는 흔적(trace)/거절이다.
-//   D252 consentedNotLinked 값(secure 세션·consent 기록·setup_progress·
+//   ConsentedNotLinked 값(secure 세션·consent 기록·setup_progress·
 //   processing identity·loginResidue 일체)은 never-bound intake에서 NOT_RUN이므로
-//   present면 흔적이다(CREATION-SCOPE R8-4b).
+//   present면 흔적이다.
 // - 최초 판정은 입양 쓰기 전 스냅숏을 사용한다. 보호된 기록 경로는
 //   처음 판독한 원본과 현재 파일 정체·주인·범위를 대조한다. 재개할 때는
 //   PREPARED에 보존한 증거로 같은 연산을 확인한다.
 //
-// 통합 `legacy_adoption_gateway.dart`(통합 902f9bfd)의 `OwnerLegacyIntakeSource`
-// 포트를 구현한다(통합 병합 때 `implements`를 붙였다): `Future<OwnerLegacyIntake> read(String logicalStore)`.
+// `legacy_adoption_gateway.dart`의 `OwnerLegacyIntakeSource`
+// 포트를 구현한다: `Future<OwnerLegacyIntake> read(String logicalStore)`.
 import 'dart:convert';
 import 'dart:io';
 
@@ -90,7 +90,7 @@ part 'legacy_pending_account_change.dart';
 /// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
 
-/// `OwnerLegacyIntakeSource` 포트(통합 902f9bfd)의 OWNER 구현.
+/// `OwnerLegacyIntakeSource` 포트의 OWNER 구현.
 bool _knownAdoptionMeta(String key) =>
     knownCommunityMetaKeysForIntake.contains(key) ||
     knownCommunityMetaPrefixesForIntake.any(key.startsWith) ||
@@ -628,7 +628,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     Map<String, String> verifiedRecovery = const {},
   }) async {
     // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
-    // P3: 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
+    // 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
     // malformed, 키 이상은 분류 불가 잔여(unclassified)다.
     Map<String, String> meta = const {};
     final badMetaValues = <String>{};
@@ -802,9 +802,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       }
     }
 
-    // meta.access 6키 + D252 ownership_upload trio(NOT_RUN → present면 흔적).
+    // meta.access 6키 + ownership_upload trio(NOT_RUN → present면 흔적).
     // prefs revision은 호출자가 함께 넘긴다(읽기 순서 의존 0).
-    // 비문자열 값 키 집합도 함께 받아 그 키는 malformed로 올린다(P3).
+    // 비문자열 값 키 집합도 함께 받아 그 키는 malformed로 올린다.
     final metaAccess = _combineMetaAccess(meta, prefsResult, badMetaValues);
 
     // meta.progress 4키.
@@ -1041,7 +1041,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     final prefsFailed =
         prefs.sharedAccess == RecoveryIntakeReadStatus.unreadable;
 
-    // P3: 비문자열 값 키는 그 키의 malformed다.
+    // 비문자열 값 키는 그 키의 malformed다.
     for (final k in [
       'access_explicit_denial_v1',
       'access_denial_revision_v1',
@@ -1061,7 +1061,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       }
     }
 
-    // P1: 아래 4키(revoke·세대 2·귀속 원점)는 denial 유무와 무관하게 항상
+    // 아래 4키(revoke·세대 2·귀속 원점)는 denial 유무와 무관하게 항상
     // 실제로 읽는다. 중립 pair가 있어도 건너뛰지 않는다(건너뛰면 흔적 승인).
     parts.add(
       meta.containsKey('revoke_pending')
@@ -1100,7 +1100,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         );
       }
     } else {
-      // denial 있음: D250 pair가 맞아야 중립, 아니면 흔적. prefs를 읽지
+      // denial 있음: pair가 맞아야 중립, 아니면 흔적. prefs를 읽지
       // 못했으면 pair를 증명할 수 없으므로 unreadable, 파손된 값은 malformed다.
       if (prefsFailed) {
         parts.add(RecoveryIntakeReadStatus.unreadable);
@@ -1130,7 +1130,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         parts.add(RecoveryIntakeReadStatus.malformed);
       }
     }
-    // D252 ownership_upload trio: never-bound NOT_RUN → 있으면 흔적.
+    // Ownership_upload trio: never-bound NOT_RUN → 있으면 흔적.
     for (final k in meta.keys) {
       if (k.startsWith('ownership_upload:')) {
         parts.add(RecoveryIntakeReadStatus.present);
@@ -1575,7 +1575,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       }
     }
 
-    // D250 gate cache: 정확히 4키 + neutral 상태/값만 중립.
+    // Gate cache: 정확히 4키 + neutral 상태/값만 중립.
     final gateRaw = prefs.get('community_gate_cache_v1');
     if (gateRaw == null) {
       parts.add(RecoveryIntakeReadStatus.absent);
@@ -1614,7 +1614,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       }
     }
 
-    // processing identity: 있으면 흔적(D252 NOT_RUN).
+    // processing identity: 있으면 흔적(NOT_RUN).
     final procRaw = prefs.get('community_processing_identity_v1');
     if (procRaw == null) {
       parts.add(RecoveryIntakeReadStatus.absent);
@@ -1626,7 +1626,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       );
     }
 
-    // access revision: D250 pair 재료. 단독 판정은 pair 쪽에서 합친다(여기서는
+    // access revision: pair 재료. 단독 판정은 pair 쪽에서 합친다(여기서는
     // 값만 둔다 — pair가 맞으면 중립, 아니면 흔적/실패).
     final revRaw = prefs.get('community_access_revision_v1');
     int? revision;
@@ -1675,7 +1675,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       parts.add(RecoveryIntakeReadStatus.malformed);
     }
 
-    // D249 확장: 기록 자체가 흔적.
+    // 확장: 기록 자체가 흔적.
     final consentLock = prefs.get(AppPrefsKeys.sharingHadValidConsent);
     if (consentLock == null || consentLock == false) {
       parts.add(RecoveryIntakeReadStatus.absent);
@@ -1684,7 +1684,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     } else {
       parts.add(RecoveryIntakeReadStatus.malformed);
     }
-    // setup_progress 기록은 그 자체가 흔적이다(D252 NOT_RUN).
+    // setup_progress 기록은 그 자체가 흔적이다(NOT_RUN).
     // 리터럴 키 — prefs 인벤토리 정적 해석용(계약 locator와 같은 집합).
     for (final present in [
       prefs.containsKey('setup_progress.last'),
@@ -1697,7 +1697,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             : RecoveryIntakeReadStatus.absent,
       );
     }
-    // D249 확장 prefix군. 각 prefix는 리터럴로 둔다
+    // 확장 prefix군. 각 prefix는 리터럴로 둔다
     // (prefs 인벤토리 정적 해석용 — 계약 locator와 같은 집합).
     // getKeys() 호출마다 startsWith 리터럴 하나씩만 잡히므로 루프를 펼친다.
     var sawAttestation = false;
@@ -2157,7 +2157,7 @@ bool _isNoSuchTable(Object e) => e.toString().contains('no such table');
 
 /// 서브소스 표 읽기 실패의 분류(계약 aggregation).
 /// - 표 소실: base표면 required-loss → malformed, lazy표면 never-created → absent.
-/// - 그 밖 읽기 실패: unreadable(절대 absent로 낮추지 않는다 — P2-1b).
+/// - 그 밖 읽기 실패: unreadable(절대 absent로 낮추지 않는다).
 /// 분류 자체는 순수 함수 시험이, 호출 지점 10곳(rows()·auth_authority·
 /// auth_transition_preparation·context·leases·_v3KeyGroup·_v3Remaining·개인
 /// sync_meta item·restart·dataset 교환)은 실제 DB 읽기 실패 재현 시험

@@ -393,7 +393,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<void>? _startupResetCleanup;
 
   /// 시작 때 공용 저장소를 열지 못해 저장소 없이 만들어진 게이트에, 앱 안 회복이 연 저장소를
-  /// 한 번 붙인다(검수 3회차 P2). 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
+  /// 한 번 붙인다. 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
   /// (중간에 멈춘 회복을 이어 가는 경우), 다른 저장소가 붙어 있으면 바꾸지 않고
   /// [GateStoreAttach.otherStore]를 돌려준다(조용히 넘기지 않는다). 붙인 뒤 서버 대기 알림을 듣고,
   /// 진행 중이던 확인(저장소 없이 시작)에 합류하지 않고 그 뒤에 저장소를 보는 새 확인을 한다.
@@ -461,10 +461,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 이미 동의한 계정도 필수 설정 화면에 머물렀다(2026-09-27). 로그아웃·만료도 즉시 반영한다.
   bool _disposed = false;
 
-  /// 로그인 상태 세대 — 확정된 로그인 변화마다 올린다. 이전 세대에 시작한 확인 결과는 적용하지 않는다(Codex 검수 P1).
+  /// 로그인 상태 세대 — 확정된 로그인 변화마다 올린다. 이전 세대에 시작한 확인 결과는 적용하지 않는다.
   int _authGen = 0;
 
-  /// 게이트가 만들어진 시각(앱 실행 시작). D216 묵은 세션 판정에 쓴다 —
+  /// 게이트가 만들어진 시각(앱 실행 시작). 묵은 세션 판정에 쓴다
   /// 세션 연결 시각이 이것보다 이전이면 이번 실행에서 새로 로그인한 것이 아니다.
   final DateTime _bornAt = DateTime.now();
   int get generation => _authGen;
@@ -487,7 +487,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 마지막으로 알렸을 때 화면이 읽던 값([_observableSnapshot]).
   String? _notifiedSnapshot;
 
-  /// 확인(refresh)은 화면이 읽는 값이 실제로 바뀌었을 때만 알린다(SQ-P01). 5분 poll·앱 복귀의 조용한 확인이
+  /// 확인(refresh)은 화면이 읽는 값이 실제로 바뀌었을 때만 알린다. 5분 poll·앱 복귀의 조용한 확인이
   /// 같은 결과를 낼 때마다 알리면 루트와 화면 전체가 다시 빌드된다.
   void _notifyIfChanged() {
     if (_disposed) return;
@@ -594,7 +594,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         (was == CommunityAccountPhase.awaitingBrowser ||
             was == CommunityAccountPhase.exchanging ||
             was == CommunityAccountPhase.confirmRequired)) {
-      // 설정 단계 보고(4-2): 카카오 로그인 끝.
+      // 설정 단계 보고: 카카오 로그인 끝.
       unawaited(
         SetupProgressReporter.report(stage: 'kakao_ok', mode: setupMode),
       );
@@ -733,7 +733,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 현재 연결된 세션이 있으면 true다(연동했다는 증거 — 서버에 새로 만드는 것이
   /// 아니라 지금 상태를 읽는다. 토큰이 없으면 읽지 않고 돌아온다).
   /// 로컬 읽기가 실패하면 "확인 못 함"([MayQueryResult.unknown])으로 드러낸다.
-  /// false로 합치지 않는다(P2-5). 확인 못 함이면 서버를 묻지 않고 다음 확인에
+  /// false로 합치지 않는다. 확인 못 함이면 서버를 묻지 않고 다음 확인에
   /// 맡긴다 — 연동 안 함으로 바꾸지 않는다.
   Future<MayQueryResult> mayQuerySharingResult() async {
     final currentStore = _storeSlot;
@@ -772,7 +772,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           }) &&
       (canEnter ||
           _personalAllowed ||
-          // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다. 기존 동작 유지.
+          // Client(퇴역 모드): PC 자료는 서버 게이트+유예로만 본다.
           (appMode == 'server' && _localAllowed));
   bool _localGraceExpired = false;
   bool get localGraceExpired => _localGraceExpired;
@@ -795,7 +795,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // A cloud outage deactivates context but retains its last verified scope.
     // Read that scope only for display; it never authorizes an upload.
     // 표시용 단순 조회라 배타 쓰기 잠금(transaction)을 잡지 않는다 — 쓰기 경합을
-    // 만들던 원인이다(이슈 157).
+    // 만들던 원인이다.
     final contexts = await store.db.query(
       'context',
       where: 'id=1 AND contributor_fingerprint=?',
@@ -809,7 +809,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final owner = await _auth.sessionUserId();
     final datasetKey = ctx['dataset_key'];
     // V3가 활성화된 계정·자료 범위에서는 지도 공유 카드와 같은 V3 대기 건수를
-    // 센다. 구판 outbox(latestUploadFrom)만 세면 화면마다 건수가 달라진다(이슈 157).
+    // 센다. 구판 outbox(latestUploadFrom)만 세면 화면마다 건수가 달라진다.
     if (owner != null &&
         datasetKey is String &&
         await store.meta('v3_activation:$owner/$datasetKey') != null) {
@@ -1005,7 +1005,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> recordConsentAccepted() async {
     final currentStore = _storeSlot;
     // 끝까지 가기 전에는 "못 남김"이다(지문을 못 읽거나 의도를 못 남겨도 포함).
-    // D210: null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
+    // Null은 부재가 아니다 — 계정을 읽지 못하면 조용히 성공하지 않고
     // 보호 쪽(대기)으로 실패한다. 호출자는 예외를 보고 다음 확인에 맡긴다.
     // 저장소 자체가 없으면 남길 곳이 없어 성공으로 둔다(서버가 정본).
     _consentRecordLost = true;
@@ -1041,7 +1041,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 남기지 못한 동의 기록이 있으면 다시 남긴다. 계정이 바뀌었으면 그 기록은 버린다. 남기지 못하면 false —
   /// 이 경우 게이트는 열리지 않고 다음 확인 때 다시 시도한다(기록 없이 들어가면 철회 표시가 남거나 소급 공유가 빠진다).
-  /// D210: 영속 의도(pending 행)가 없어도 메모리에 못 남김이 남아 있으면 같은 계정으로 지금 남긴다.
+  /// 영속 의도(pending 행)가 없어도 메모리에 못 남김이 남아 있으면 같은 계정으로 지금 남긴다.
   Future<bool> _flushConsentRecord(String account) async {
     final currentStore = _storeSlot;
     final store = currentStore;
@@ -1069,7 +1069,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (currentStore == null || account == null) {
       throw StateError('동의 철회 상태를 저장할 수 없습니다.');
     }
-    // capture origin의 철회 revision을 먼저 올린다(P2-8). 실패하면 철회를
+    // capture origin의 철회 revision을 먼저 올린다. 실패하면 철회를
     // 중단한다 — revision 없이 철회를 진행하면 철회 직후 수집분이 옛 grant로
     // 공유 journal에 들어갈 수 있다.
     await bumpSharingRevocation(store: currentStore);
@@ -1097,7 +1097,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       client: client ?? accountClient,
       force: true,
     );
-    // 철회가 끝났으면(서버 확인) 로컬 선택 표시를 지운다(D216과 같은 규칙).
+    // 철회가 끝났으면(서버 확인) 로컬 선택 표시를 지운다(과 같은 규칙).
     // 지우지 않으면 세션이 없어도 선택 표시로 서버를 계속 묻는다.
     if (done && hadPending && await CommunityReset.pending(currentStore) == null) {
       await _clearSharingSelectionMarks();
@@ -1105,7 +1105,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     await refreshNow();
   }
 
-  /// 공유 선택 표시(선택·과거 유효 동의)를 지운다. D216 정리와 철회 완료가 쓴다.
+  /// 공유 선택 표시(선택·과거 유효 동의)를 지운다. 정리와 철회 완료가 쓴다.
   /// 실패는 다음 확인에 맡긴다(조용히 넘어가지 않고 재시도 쪽으로 둔다 —
   /// 호출자는 refreshNow로 다시 확인한다).
   Future<void> _clearSharingSelectionMarks() async {
@@ -1123,7 +1123,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// D216: 서버가 "동의 없음"을 확정한 뒤, 로컬에 동의 흔적이 전혀 없는 묵은
+  /// 서버가 "동의 없음"을 확정한 뒤, 로컬에 동의 흔적이 전혀 없는 묵은
   /// 세션이면 그 세션을 정리하고 로컬 선택 표시를 지운다. 그 뒤로는 지도 탭
   /// 버튼을 누르기 전까지 206 요청 0이다(새 흐름에 "206 로그인만 하고 동의 안 함"
   /// 상태는 없다). 서버 장애·판정 실패는 동의 없음으로 치지 않는다(여기 오지 않음).
@@ -1184,7 +1184,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// D290: 카카오 연결을 끊은 사람은 공유를 그만둔 사람으로 본다. 서버가 이 계정이
+  /// 카카오 연결을 끊은 사람은 공유를 그만둔 사람으로 본다. 서버가 이 계정이
   /// 연결 끊기·탈퇴로 지워졌다(지우는 중)고 **확실히** 알려 줬을 때만 부른다. 로그인
   /// 만료 등 다른 이유로 세션이 끝난 사람에게는 부르지 않는다(공유 유지, 다시 로그인 안내).
   /// 부르는 곳은 [_applyKakaoUnlink] 하나다([confirmed] 는 서버가 "예"라고 답한 그 세션).
@@ -1402,7 +1402,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         KakaoUnlinkAnswer.noAnswer || null => RestartUnlinkCheck.unknown,
       };
 
-  /// D290: 한 확인에서 한 번, 카카오 끊김을 묻고 "예"면 적용한다.
+  /// 한 확인에서 한 번, 카카오 끊김을 묻고 "예"면 적용한다.
   ///
   /// 돌려주는 값이 true 면 이 확인은 여기서 끝낸다(적용했거나 적용이 멈춰 다음 확인에
   /// 이어 간다 — 어느 쪽이든 이 확인이 읽어 둔 세션 상태는 더는 맞지 않는다).
@@ -1687,7 +1687,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   static const localCheckNotice = '공유 동의 상태를 확인하고 있어요. 잠시 뒤 다시 확인해 주세요.';
 
   /// The current unavailable state comes from the app's own wait for another check, not from the server
-  /// (review notifbackoff-84a66082 P2): the banner must not call it a server failure.
+  /// (review notifbackoff-84a66082) The banner must not call it a server failure.
   bool get localCheckPending => notice == localCheckNotice && !serverWaitActive;
 
   bool _writerSuperseded = false;
@@ -1825,10 +1825,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   void addOnFirstPassed(FutureOr<void> Function() cb) => _onFirstPassed.add(cb);
 
   /// 'standalone' | 'server'(Client) | 'demo'(Standalone 데모 — 화면은 Standalone 이지만 writer 가 아니다)
-  /// | 'unselected'(첫 실행에서 아직 모드를 고르지 않음 — 동의 단계로 가지 않는다, CLIENT-RULES 7절).
+  /// | 'unselected'(첫 실행에서 아직 모드를 고르지 않음 — 동의 단계로 가지 않는다).
   String get appMode => _appModeOverride?.call() ?? 'standalone';
 
-  /// 설정 단계 보고(4-2)의 `mode` 값.
+  /// 설정 단계 보고의 `mode` 값.
   String get setupMode => switch (appMode) {
     'server' => 'client',
     'demo' => 'demo',
@@ -1952,7 +1952,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }) {
     final modeChanged = _observedAppMode != appMode;
     _observedAppMode = appMode;
-    // Client 계정 잠금은 그 모드·서버 범위의 판정이다: 모드가 바뀌면 버리고, 서버 주소·키가 바뀌었으면 버린다(R1-5).
+    // Client 계정 잠금은 그 모드·서버 범위의 판정이다: 모드가 바뀌면 버리고, 서버 주소·키가 바뀌었으면 버린다.
     if (modeChanged) _forgetClientAccountLock();
     unawaited(_revalidateClientAccountLock());
     if (modeChanged && appMode != 'demo') startPolling();
@@ -2195,7 +2195,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 서버 거부(동의 없음·철회·정지)로 공유가 끊기면 예약·대기열만 중단한다.
   /// 개인 사용은 계속된다. 철회 revision 올리기는 재시도 + 로컬 철회 기록으로
-  /// 닫는다 — 실패를 삼키면 철회 뒤 공유 journal이 만들어질 수 있다(P2-5).
+  /// 닫는다 — 실패를 삼키면 철회 뒤 공유 journal이 만들어질 수 있다.
   void _cancelSharingOnDenial(String nextState) {
     final currentStore = _storeSlot;
     if (_state.canEnter &&
@@ -2214,7 +2214,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 아니다 — bumpSharingRevocation이 더 큰 revision으로 남긴다). 그래도 안 되면(DB 쓰기
   /// 실패) 같은 계정의 로컬 철회 기록(ConsentHistory)을 남긴다. 이 기록은 "전에 유효 동의가
   /// 있었다"는 근거를 끄는 것이고, 폰에 기록된 관측 근거(capture origin)는 revision이 실제로
-  /// 오를 때까지 원 grant로 남는다(P3-11: 공유 생성을 다 막는다고 주장하지 않는다). 다음
+  /// 오를 때까지 원 grant로 남는다(공유 생성을 다 막는다고 주장하지 않는다). 다음
   /// 서버 확인이 다시 올린다. 마지막 기록마저 실패하면 원 오류를 진단에 남긴다.
   Future<void> _bumpRevocationGuarded(CommunityStore store) async {
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -2263,7 +2263,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _assertCurrent(generation, mode);
     // 로컬 `cloud_cooldown` 합성 503(다른 isolate가 probe lease를 쥠)은 실제 네트워크
     // 실패가 아니므로, 짧은 간격으로 다시 확인한다. 30초를 그대로 두면 업데이트 직후
-    // 동의 확인 띠가 쓸데없이 오래 남는다(이슈 157).
+    // 동의 확인 띠가 쓸데없이 오래 남는다.
     final retryDelay = fromSyntheticCooldown && !serverWaitActive
         ? const Duration(seconds: 3)
         : const Duration(seconds: 30);
@@ -2620,7 +2620,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Returns true when the only pending reconfirmation hold is a completed
-  /// D422 writer waiting to reclaim (`writer_superseded`) or renew an outdated
+  /// Writer waiting to reclaim (`writer_superseded`) or renew an outdated
   /// consent policy (`gate:consent_required`/`gate:consent_outdated`).
   Future<bool> prepareRetainedWriterRecovery() async {
     final store = _storeSlot;
@@ -2987,7 +2987,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       final session = sessionStatus(savedPhase: confirmedPhase);
       _assertCurrent(authGen, checkedMode);
-      // D290: 철회 대기보다 앞에서 묻는다(대기 중인 사람도 끊겼으면 여기서 끝난다).
+      // 철회 대기보다 앞에서 묻는다(대기 중인 사람도 끊겼으면 여기서 끝난다).
       final unlinkAsk = _KakaoUnlinkAsk();
       if (await _kakaoUnlinkStep(unlinkAsk)) {
         _checked = true;
@@ -3024,7 +3024,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // 공유를 선택하지 않은 폰은 서버 상태·정책·진단을 묻지 않는다 —
       // 206 요청·공유 worker 예약·native 제어 시작 금지. 여기까지는 HTTP 0이다.
       // 판정을 읽지 못하면(unknown) 묻지 않고 다음 확인에 맡긴다.
-      // 연동 안 함으로 바꾸지 않는다(P2-5).
+      // 연동 안 함으로 바꾸지 않는다.
       lastCompleted = GateRefreshCheckpoint.session;
       final evidence = currentStore == null
           ? null
@@ -3169,8 +3169,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         } on CommunityAccountError catch (e) {
           if (!e.isAuth) rethrow;
           // The server did not accept this access token although it has not
-          // expired here (e.g. its session was deleted with the account,
-          // D282-1). Hand it back to the session owner: a real refresh either
+          // expired here (e.g. its session was deleted with the account).
+          // Hand it back to the session owner: a real refresh either
           // gives a new token (asked once more, never again in this check) or
           // ends in "log in again" (refresh_token_not_found -> reauth), which
           // the login screens show. Without this the session kept looking
@@ -3250,7 +3250,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           'session': sessionStatus(),
         },
       )) {
-        // 이 확인을 시작한 뒤 로그인 상태가 바뀌었다(로그아웃·계정 변경) — 이전 세션의 응답으로 게이트를 열지 않는다(client-rules §4).
+        // 이 확인을 시작한 뒤 로그인 상태가 바뀌었다(로그아웃·계정 변경) — 이전 세션의 응답으로 게이트를 열지 않는다(client-rules).
         // 새 세션의 확인은 _onAuthChanged 가 이어서 한다.
         _checked = true;
         _notifyIfChanged();
@@ -3298,10 +3298,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _assertCurrent(authGen, checkedMode);
         // The status is the authority: a missing key is the same as null (notice and 426 mark cleared).
         await ClientNotice.save(currentStore, status.raw['client_notice']);
-        // 업로드 일시 중지(5절): `ingest.paused` 가 있으면 그 값이 정본(없으면 저장값 유지).
+        // 업로드 일시 중지: `ingest.paused` 가 있으면 그 값이 정본(없으면 저장값 유지).
         await UploadPause.applyStatus(currentStore, status.raw);
       }
-      // 필수 버전(6절): 정상 응답에서만 잠그고 푼다(키 없음·해석 불가는 마지막 판정 유지).
+      // 필수 버전: 정상 응답에서만 잠그고 푼다(키 없음·해석 불가는 마지막 판정 유지).
       await UpdateRequirement.applyStatus(status.raw);
       _assertCurrent(authGen, checkedMode);
       if (UpdateRequirement.isLocked ||
@@ -3327,7 +3327,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _hardLocalBlock = null;
         // 서버가 유효 동의를 확인했다 — "전에 유효 동의가 있었음"으로 기록한다.
         // 세션이 끊겨도 서버 재확인 대상으로 남는다(전부 ok migration 아님).
-        // 실패는 삼키지 않고 다음 확인에 맡긴다(P3-5: 미처리 비동기 오류 금지).
+        // 실패는 삼키지 않고 다음 확인에 맡긴다(미처리 비동기 오류 금지).
         try {
           await SharingScope.service?.markHadValidConsent();
         } catch (_) {}
@@ -3360,7 +3360,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         );
         return _state;
       }
-      // Client(7절): PC 서버의 게이트를 한 번 묻고, 계정이 다르다고 확인되면 동의 단계보다 먼저 잠근다
+      // Client: PC 서버의 게이트를 한 번 묻고, 계정이 다르다고 확인되면 동의 단계보다 먼저 잠근다
       // (엉뚱한 계정의 동의를 바꾸지 않게). 닿지 못함·형식 이상·지문 없음은 새로 잠그지 않는다.
       var clientVerdict = ServerConsentVerdict.unknown;
       if (appMode == 'server') {
@@ -3432,7 +3432,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           try {
             await _prepareLocalUse(consentDenied: true);
           } catch (_) {}
-          // D216: 서버가 "동의 없음"을 확정했을 때만 묵은 미동의 세션을 정리한다.
+          // 서버가 "동의 없음"을 확정했을 때만 묵은 미동의 세션을 정리한다.
           // 동의 흔적이 있는 기존 기여자(outdated 등)는 여기서 세션을 지우지 않는다.
           if (status.consentState == 'none') {
             releasedDormant = await _releaseDormantSessionIfUnconsented(
@@ -3779,7 +3779,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                       ordinaryWriterAdvance &&
                       !advanceRetainedGrant &&
                       !advanceRetainedWriter) {
-                    // This device has no D422 ReconfirmationRecord. The legacy
+                    // This device has no ReconfirmationRecord. The legacy
                     // writers above refuse to move an ordinary origin, so the
                     // live-confirmed writer advances it without touching the
                     // grant, revision or other origin fields.
@@ -3942,11 +3942,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Client 계정 불일치 잠금(7절). 잠금은 PC 주소·키 범위로 저장해 재시작해도 유지한다(해제는 같은 계정 확인 또는
+  /// Client 계정 불일치 잠금. 잠금은 PC 주소·키 범위로 저장해 재시작해도 유지한다(해제는 같은 계정 확인 또는
   /// 서버 계정 정보가 사라졌을 때만). 값이 있으면 잠금 중이며, 서버 표시 이름(없으면 빈 문자열)을 담는다.
   String? _clientAccountLock;
 
-  /// 메모리 잠금이 판정된 범위(PC 주소·키 지문, 휴대폰 카카오 계정 지문). 범위가 바뀌면 다시 읽는다(R1-5).
+  /// 메모리 잠금이 판정된 범위(PC 주소·키 지문, 휴대폰 카카오 계정 지문). 범위가 바뀌면 다시 읽는다.
   String? _clientAccountLockServer;
   String? _clientAccountLockPhone;
   bool _clientServerUnconfigured = false;
@@ -3957,7 +3957,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get clientAccountLocked =>
       appMode == 'server' && _clientAccountLock != null;
 
-  /// 모드·서버 주소·계정이 바뀌면 메모리 잠금을 버린다(다음 판정이 그 범위의 저장값을 다시 읽는다, R1-5).
+  /// 모드·서버 주소·계정이 바뀌면 메모리 잠금을 버린다(다음 판정이 그 범위의 저장값을 다시 읽는다).
   void _forgetClientAccountLock() {
     _clientAccountLock = null;
     _clientAccountLockServer = null;
@@ -4068,7 +4068,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  /// 설정 단계 보고(4-2) `client_server_checked`: 정확히 6키, 지문·이름은 보내지 않는다.
+  /// 설정 단계 보고 `client_server_checked`: 정확히 6키, 지문·이름은 보내지 않는다.
   Future<void> _reportClientCheck(
     CommunityGateLinkResult? result,
     CommunityAccountStatus phone,
@@ -4237,8 +4237,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             // 저장된 거절에서 온 상태인데 그 화면 이름이 접근 거절이 아니면(예:
             // needs_foreground → verification_required) 원문을 남긴다. 화면 이름으로 덮으면
             // 다른 엔진이 읽는 거절 기록이 사라진다. 화면 이름이 거절이면(예: logout →
-            // kakao_required) 예전처럼 이름을 쓴다 — 캐시 상태를 이름으로 읽는 곳(D250
-            // 판독의 중립 상태 등)이 있다.
+            // kakao_required) 예전처럼 이름을 쓴다 — 캐시 상태를 이름으로 읽는 곳
+            // (판독의 중립 상태 등)이 있다.
             'state':
                 next.accessRejectionSource != null &&
                     !explicitAccessDenial(next.state)
@@ -4503,7 +4503,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await _clearConfirmedWriterSuperseded(generation, mode);
         _assertCurrent(generation, mode);
       }
-      // D206: 동의 따라잡기 시작은 공유 설정·복구 확인·마이그레이션·예약 재개가
+      // 동의 따라잡기 시작은 공유 설정·복구 확인·마이그레이션·예약 재개가
       // 맡는다. 게이트 확인은 시작 지점이 아니다 — 여기서 시작하면 같은 grant의
       // 전체 동기화가 두 번 돈다. 서버에 새 grant이 보여도(needsCatchup) 이
       // 경로에서는 job을 만들지 않고, 재동의·복구는 각자의 진입에서 시작한다.
@@ -4905,7 +4905,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         generation: generation,
         mode: mode,
       );
-      // 설정 단계 보고(4-2): 연결 등록 — 이 뒤로는 진행 보고(4-1)가 이어받는다.
+      // 설정 단계 보고: 연결 등록 — 이 뒤로는 진행 보고가 이어받는다.
       unawaited(
         SetupProgressReporter.report(
           stage: 'connection_registered',
@@ -4990,7 +4990,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Apply `client_requirement` from a verified 200 status response outside
-  /// `_refresh`. Preserves an already-inactive D422 superseded context so an
+  /// `_refresh`. Preserves an already-inactive superseded context so an
   /// app update keeps `readRetainedWriterReconnect` intact.
   Future<bool> _applyUpdateRequirementFromStatus(
     CommunityAccountStatus status,
@@ -5641,7 +5641,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _ => false,
       };
 
-  /// 연결 비밀: 암호학적 난수 32바이트(base64url). 이전 구현은 시각 해시라 추측 가능했다(통합 검수에서 수정).
+  /// 연결 비밀: 암호학적 난수 32바이트(base64url).
   String _newConnectionSecret() {
     final rng = Random.secure();
     final bytes = List<int>.generate(32, (_) => rng.nextInt(256));
@@ -5727,7 +5727,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 적용은 이미 한 번 시도됐을 수 있다(requestDeletion) — 표시가 없으면 아무 일도 하지 않으므로 다시 불러도 안전하다.
     final ok = await CommunityUploadHooks.contributionsDeletedNow();
     if (!ok) {
-      // 서버에서는 지웠고 이 폰 정리만 남았다: 원래 글 + 지도 탭 버튼을 가리킨다(D309).
+      // 서버에서는 지웠고 이 폰 정리만 남았다: 원래 글 + 지도 탭 버튼을 가리킨다.
       _notice = deletionCleanupNoticeText;
     }
     if (_disposed || generation != _authGen || mode != appMode) return false;

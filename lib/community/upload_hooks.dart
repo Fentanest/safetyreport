@@ -9,15 +9,15 @@ import 'upload/community_uploader.dart';
 
 /// T6(모바일 데이터 경로) 연결 자리 (`contracts/community-ingest/interfaces.md`).
 ///
-/// T6 병합 전까지는 기본값(아래)이 쓰인다. T6 는 같은 이름·시그니처의 실제 구현으로
-/// 이 필드를 채우거나(Opus 통합) 이 파일을 실제 모듈로 교체한다.
+/// 기본값(아래)이 쓰인다. 실제 구현이 같은 이름·시그니처로
+/// 이 필드를 채우거나 이 파일을 실제 모듈로 교체한다.
 /// 자세한 요청은 `.agent-runs/T5/REQUESTS.md`.
 class CommunityUploadHooks {
   CommunityUploadHooks._();
 
   /// `community-ingest/manifest` 전 페이지로 `server_completed` 교체 + `meta.manifest_scope` 기록.
   /// false 면 수집·초기화를 시작하지 않는다.
-  /// T6 미병합 기본값: 연결이 없으므로 교체할 manifest 가 없어 `true`(게이트·연결 등록 흐름 차단 안 함).
+  /// T6 기본값: 연결이 없으므로 교체할 manifest 가 없어 `true`(게이트·연결 등록 흐름 차단 안 함).
   static Future<bool> Function()? refreshServerCompleted;
 
   /// 다시 불러오기는 실패 원인을 잃지 않는다. bool 훅은 기존 동기화 호환용이다.
@@ -54,7 +54,7 @@ class CommunityUploadHooks {
   static Future<void> Function(String reason)? catchUp;
 
   /// fine_estimate(observation-v5(fine_estimate 추가)) 기존 신고 다시 보내기 — 크롤링 없이 로컬 DB 로 한 번만
-  /// (community/capture/fine_estimate_resend.dart). T6 미병합 기본값: null(no-op) — 연결이
+  /// (community/capture/fine_estimate_resend.dart). T6 기본값: null(no-op) — 연결이
   /// 없을 때는 보낼 게 없다.
   static Future<void> Function()? resendFineEstimate;
 
@@ -64,10 +64,10 @@ class CommunityUploadHooks {
   /// future configuration must express "none", it assigns this explicitly.)
   static Future<void> resendFineEstimateNone() async {}
 
-  /// T6 `onContributionsDeleted()` — 공유 자료 삭제 성공 뒤 확정된 표시 적용. 남은 표시가 없으면 true(Sol 4차 1).
+  /// T6 `onContributionsDeleted()` — 공유 자료 삭제 성공 뒤 확정된 표시 적용. 남은 표시가 없으면 true.
   static Future<bool> Function()? onContributionsDeleted;
 
-  /// 중앙 삭제 요청 **전** 로컬 삭제 대기 표시(community.db). 실패하면 중앙 삭제를 요청하지 않는다(Sol 2차 H-03a).
+  /// 중앙 삭제 요청 **전** 로컬 삭제 대기 표시(community.db). 실패하면 중앙 삭제를 요청하지 않는다.
   static Future<String> Function()? beginDeletion;
 
   /// 중앙 삭제가 확실히 실패했을 때 그 표시 하나를 지운다.
@@ -78,7 +78,7 @@ class CommunityUploadHooks {
 
   /// 공유 자료 삭제 요청 순서(PC 라우트와 같음): prepared 표시 → 중앙 삭제 → 성공이면 확정·적용.
   /// 반환: 'not_started'(표시를 못 써 중앙 요청 안 함), 'done', 'local_pending'(중앙 삭제됨, 로컬 적용은 다음 업로드 때),
-  /// 'unconfirmed'(응답 불명 — 표시 유지·업로드 차단, 다시 요청 필요. 삭제는 여러 번 요청해도 안전 — Sol 3차 H-03d).
+  /// 'unconfirmed'(응답 불명 — 표시 유지·업로드 차단, 다시 요청 필요. 삭제는 여러 번 요청해도 안전).
   /// 중앙이 확실히 거절(4xx)하면 이 표시만 지우고 예외를 올린다.
   // 공식 계정 변경에서도 같은 영속 삭제 fence를 사용한다.
   static Future<String> requestDeletion(
@@ -226,7 +226,7 @@ class CommunityUploadHooks {
   }
 
   /// 로컬 차단까지 끝나 남은 표시가 없으면 true. 적용 실패·표시 남음이면 false —
-  /// 영속 표시 때문에 업로드·reshare 는 계속 막힌다(H-03, Sol 4차 1).
+  /// 영속 표시 때문에 업로드·reshare 는 계속 막힌다.
   static Future<bool> contributionsDeletedNow() async {
     final fn = onContributionsDeleted;
     if (fn == null) return false;

@@ -248,7 +248,7 @@ RecoveryIntakeReadStatus _merge(RecoveryIntakeReadStatus current, bool valid) =>
     combineLegacyReads([current, valid ? _present : _malformed]);
 
 /// `cloud_availability:<namespace>` 계열 meta 키를 해석한다. 전체 일치가 아니면 null.
-/// D228 legacy intake 분류와 중립 판정기가 같은 규칙을 쓰도록 여기 한 곳에 둔다.
+/// Legacy intake 분류와 중립 판정기가 같은 규칙을 쓰도록 여기 한 곳에 둔다.
 ({String namespace, String? suffix})? parseCloudAvailabilityMetaKey(String key) {
   final match = _cloud.firstMatch(key);
   if (match == null || match.end != key.length) return null;

@@ -1,4 +1,4 @@
-// 설정 단계 보고(CLIENT-RULES 4-2): POST {SUPABASE_URL}/functions/v1/community-account/setup-progress.
+// 설정 단계 보고: POST {SUPABASE_URL}/functions/v1/community-account/setup-progress.
 //
 // 업로드 연결이 생기기 전(카카오 로그인 ~ 연결 등록)에 어디서 멈췄는지 서버가 알 수 있게 단계 코드만 보낸다.
 // 공식 사이트 ID·비밀번호·서버 주소·API 키·기기 식별자는 넣을 칸이 없다(서버가 모르는 키를 거부한다).

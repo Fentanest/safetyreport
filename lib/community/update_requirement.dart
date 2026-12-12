@@ -1,4 +1,4 @@
-// 필수 버전과 앱 잠금 — CLIENT-RULES 6절(2-10).
+// 필수 버전과 앱 잠금.
 //
 // 먹통 방지가 먼저다: 정상 status 응답이 "요구 버전 > 내 버전"을 **명시했을 때만** 잠그고, 해제도 정상 응답에서만 한다.
 // 시간 초과·네트워크·5xx·429·형식 이상·`client_requirement` 키 없음·버전 해석 불가는 마지막 판정을 그대로 둔다.
@@ -127,7 +127,7 @@ class UpdateRequirement {
     return cmp == null || cmp < 0;
   }
 
-  /// 정상 status(200, 형식 맞음)를 받은 뒤 새 판정. null = 마지막 판정 유지(6-2 표).
+  /// 정상 status(200, 형식 맞음)를 받은 뒤 새 판정. null = 마지막 판정 유지(표).
   static UpdateRequirement? decide(
     Map<String, Object?> status,
     String myVersion, {

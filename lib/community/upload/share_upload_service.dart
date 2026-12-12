@@ -67,7 +67,7 @@ enum ShareUploadStartReason {
   /// A stored user confirmation and its exact active writer were verified.
   recoverConfirmedStart,
 
-  /// D200: valid existing consent, this update's raw-JSON migration once.
+  /// Valid existing consent, this update's raw-JSON migration once.
   /// Uses the same durable namespace/owner/dataset/local/grant job key; app
   /// resume or a later build does not create another job for the same scope.
   existingConsentAfterUpdate,
@@ -177,7 +177,7 @@ class ShareUploadProgress {
   /// processing (same scope receipt evidence as the share card). 0 when unknown.
   final int serverProcessingReports;
 
-  /// Reports that can no longer be sent (D540). They are not part of K, are
+  /// Reports that can no longer be sent. They are not part of K, are
   /// never reported as waiting to send, and are shown as needing a check.
   final int cannotSendReports;
 

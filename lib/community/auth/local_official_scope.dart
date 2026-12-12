@@ -176,7 +176,7 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
         throw const AuthFenceWait('auth_generation_exhausted');
       }
       // Safe CAS closure of this account change's own interrupted
-      // officialScope row (Opus C3 (a): native personal_destructive permits
+      // officialScope row (C3 (a): native personal_destructive permits
       // are processEpoch-scoped, auth_transition.dart closes permit/barrier
       // in finally, and ControlRecoveryGate/source refuse recovery whenever
       // personal pending/phase exists).

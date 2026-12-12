@@ -111,7 +111,7 @@ Map<String, Object?> v3Envelope({
   String purpose = 'upload',
   Object? campaignGeneration,
   String? manifestVersion,
-  // D90: own account_upload.revision (decimal string), signed with the body.
+  // Own account_upload.revision (decimal string), signed with the body.
   String accountControlRevision = '0',
 }) => {
   'protocol': 3,

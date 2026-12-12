@@ -1,7 +1,7 @@
 import '../manifest_result.dart';
 import '../cloud_availability.dart';
 import '../diagnostics/runtime_diagnostics.dart';
-// 앱 isolate 의 업로드 제어기(UC-1 §2 모바일). PC `community_uploader.start_background` 의 대응.
+// 앱 isolate 의 업로드 제어기(UC-1 모바일). PC `community_uploader.start_background` 의 대응.
 //
 // - wake(trigger): 수집 완료·앱 복귀가 부른다. 실행 중이면 "다시 실행" 표시만 남기고(가장 넓은 트리거 하나), 끝난 뒤 한 번 더 돈다
 //   — 표시를 지우는 시점이 실행 시작이라 실행 중에 들어온 새 알림을 잃지 않는다.
@@ -63,7 +63,7 @@ class CommunityUploadController {
   /// cancelling it and immediately re-reading the lease (the 1.1 s storm).
   DateTime? _busyRetryUntil;
 
-  /// Consecutive reschedules whose computed due time was already past (D124 back-off input).
+  /// Consecutive reschedules whose computed due time was already past (back-off input).
   int _pastDueStreak = 0;
 
   /// 넓은 트리거가 이긴다: recovery·manual 은 enqueue 를 하므로 realtime 보다 우선.
@@ -800,7 +800,7 @@ class CommunityUploadController {
   ) async {
     final outcome = result?.result;
     // A V3 selection window may finish with more ordinary work already due.
-    // Only repeated attempts without storage progress need D124 back-off.
+    // Only repeated attempts without storage progress need back-off.
     final advanced = result?.madeV3Progress == true;
     final writerDecision = _writerDecision?.call();
     if (isDefiniteStopOutcome(

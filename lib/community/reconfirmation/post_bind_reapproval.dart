@@ -53,7 +53,7 @@ enum PostBindReapprovalKind {
   officialSave,
 }
 
-/// Observes only an already completed D422 installation. It does not validate
+/// Observes only an already completed installation. It does not validate
 /// the old approval as current access.
 final class PostBindReapproval {
   PostBindReapproval._({
@@ -468,9 +468,9 @@ final class PostBindReapproval {
       final origin = LocalCaptureOrigin.tryParse(
         jsonDecode(sql.meta[_origin] ?? 'null'),
       );
-      // A phone that sealed the first D422 grant can later move to a newer
+      // A phone that sealed the first grant can later move to a newer
       // grant and a newer writer. Its capture origin then records an
-      // intermediate writer that is neither the original D422 connection nor
+      // intermediate writer that is neither the original connection nor
       // the live one. Accept only that exact monotonic chain.
       final originAdvancedGrantPriorWriter =
           maintenance &&
@@ -1353,8 +1353,8 @@ final class _ReapprovalSql {
     return transaction == null ? store.transaction(read) : read(transaction);
   }
 
-  /// P1 ∧ P2, shared by plain maintenance, cloud recovery and official save.
-  /// The mode no longer changes the verdict (issue 176).
+  /// ∧, shared by plain maintenance, cloud recovery and official save.
+  /// The mode no longer changes the verdict.
   static Future<_QueueVerdict> _samePendingQueue(
     Transaction tx,
     String? local,
@@ -1408,7 +1408,7 @@ final class _ReapprovalSql {
     ];
     final sealed = await readSealedScopes(tx);
 
-    // P1: every row the current writer can still select or revive is its own
+    // Every row the current writer can still select or revive is its own
     // writer tuple. L1 pickable and L2 revivable share the uploader's own
     // scope/state pieces; L3 is the uploader's outbox-less journal reenqueue.
     final sealedSendableArgs = <Object?>[];
@@ -1466,7 +1466,7 @@ final class _ReapprovalSql {
       );
     }
 
-    // P2: every remaining unsent outbox row is attributed to this install.
+    // Every remaining unsent outbox row is attributed to this install.
     final retired = await _retiredLocals(tx, local);
     const lineage =
         '(j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?) '
@@ -1594,7 +1594,7 @@ final class _ReapprovalSql {
         2;
     final explanation = <String>[];
     final explanationArgs = <Object?>[];
-    // Issue 179: an old dataset_key/local scope is explainable when the app
+    // An old dataset_key/local scope is explainable when the app
     // recorded a link or handoff for one of this installation's journal
     // contexts. Enumerate the recorded (local, dataset, grant) rows.
     final contexts = await tx.rawQuery(
